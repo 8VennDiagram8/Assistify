@@ -1,0 +1,83 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --bg-canvas: #F4F6F4;
+    --bg-surface: #FFFFFF;
+    --bg-subtle: #E9EFEA;
+    --bg-sidebar: #233B2E;
+    --bg-sidebar-hover: #2E4B3B;
+    --bg-sidebar-active: #395D49;
+    --brand-primary: #2F4F3E;
+    --brand-primary-hover: #253F31;
+    --brand-sage: #5A7D6A;
+    --brand-accent: #C8A96A;
+    --ink-primary: #1D2D24;
+    --ink-secondary: #4D6256;
+    --ink-muted: #768A7E;
+    --border-subtle: #DCE3DC;
+  }
+
+  .dark {
+    --bg-canvas: #111B16;
+    --bg-surface: #18261F;
+    --bg-subtle: #21342A;
+    --bg-sidebar: #0F1914;
+    --bg-sidebar-hover: #1A2B22;
+    --bg-sidebar-active: #263E31;
+    --ink-primary: #E9F0EB;
+    --ink-secondary: #B4C7BC;
+    --ink-muted: #829B8D;
+    --border-subtle: #283D32;
+  }
+
+  body {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
+    transition: background-color 0.2s ease, color 0.2s ease;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  }
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #C7D3C9;
+  border-radius: 9999px;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: #2F493B;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #9BB0A0;
+}
+
+.sidebar-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.sidebar-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* Keep message reaction pickers inside the conversation panel. */
+.justify-end .absolute.bottom-full {
+  left: auto;
+  right: 0;
+}
