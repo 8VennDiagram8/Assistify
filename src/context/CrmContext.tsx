@@ -1,4 +1,5 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { DEMO_DATASET } from '../data/demoData';
 import { DEFAULT_SETTINGS } from '../data/seedData';
 import { supabase } from '../lib/supabase';
 import type {
@@ -149,6 +150,11 @@ function loadSaved<T>(key: string, fallback: T): T {
   }
 }
 
+function loadWorkspace<T>(key: string, demoValue: T, fallback: T, isDemo: boolean): T {
+  if (!isDemo) return loadSaved(key, fallback);
+  return Array.isArray(demoValue) ? ([...demoValue] as T) : demoValue;
+}
+
 export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AuthUser | null>(() => {
     try {
@@ -158,6 +164,7 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return null;
     }
   });
+  const isDemo = Boolean(user?.isGuest);
   const [authLoading, setAuthLoading] = useState<boolean>(Boolean(supabase));
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -174,27 +181,26 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [globalSearch, setGlobalSearch] = useState('');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  const [leads, setLeads] = useState<LeadSeeker[]>(() => loadSaved('leads', []));
-  const [requests, setRequests] = useState<CareRequest[]>(() => loadSaved('requests', []));
-  const [quotes, setQuotes] = useState<Quote[]>(() => loadSaved('quotes', []));
-  const [sources, setSources] = useState<SourceContact[]>(() => loadSaved('sources', []));
-  const [callLogs, setCallLogs] = useState<CallLog[]>(() => loadSaved('callLogs', []));
-  const [tasks, setTasks] = useState<CrmTask[]>(() => loadSaved('tasks', []));
-  const [inbox, setInbox] = useState<InboxMessage[]>(() => loadSaved('inbox', []));
-  const [teamMessages, setTeamMessages] = useState<TeamMessage[]>(() =>
-    loadSaved('teamMessages', [])
-  );
-  const [training, setTraining] = useState<TrainingModule[]>(() => loadSaved('training', []));
-  const [campaigns, setCampaigns] = useState<CampaignItem[]>(() => loadSaved('campaigns', []));
-  const [schedules, setSchedules] = useState<ScheduleEvent[]>(() => loadSaved('schedules', []));
-  const [budgets, setBudgets] = useState<BudgetLine[]>(() => loadSaved('budgets', []));
-  const [budgetExpenses, setBudgetExpenses] = useState<BudgetExpense[]>(() => loadSaved('budgetExpenses', []));
-  const [members, setMembers] = useState<TeamMember[]>(() => loadSaved('members', []));
-  const [feedback, setFeedback] = useState<FeedbackItem[]>(() => loadSaved('feedback', []));
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(() => loadSaved('auditLogs', []));
-  const [settings, setSettings] = useState<WorkspaceSettings>(() =>
-    loadSaved('settings', DEFAULT_SETTINGS)
-  );
+  const [leads, setLeads] = useState<LeadSeeker[]>(() => loadWorkspace('leads', DEMO_DATASET.leads, [], isDemo));
+  const [requests, setRequests] = useState<CareRequest[]>(() => loadWorkspace('requests', DEMO_DATASET.requests, [], isDemo));
+  const [quotes, setQuotes] = useState<Quote[]>(() => loadWorkspace('quotes', DEMO_DATASET.quotes, [], isDemo));
+  const [sources, setSources] = useState<SourceContact[]>(() => loadWorkspace('sources', DEMO_DATASET.sources, [], isDemo));
+  const [callLogs, setCallLogs] = useState<CallLog[]>(() => loadWorkspace('callLogs', DEMO_DATASET.callLogs, [], isDemo));
+  const [tasks, setTasks] = useState<CrmTask[]>(() => loadWorkspace('tasks', DEMO_DATASET.tasks, [], isDemo));
+  const [inbox, setInbox] = useState<InboxMessage[]>(() => loadWorkspace('inbox', DEMO_DATASET.inbox, [], isDemo));
+  const [teamMessages, setTeamMessages] = useState<TeamMessage[]>(() => loadWorkspace('teamMessages', DEMO_DATASET.teamMessages, [], isDemo));
+  const [training, setTraining] = useState<TrainingModule[]>(() => loadWorkspace('training', DEMO_DATASET.training, [], isDemo));
+  const [campaigns, setCampaigns] = useState<CampaignItem[]>(() => loadWorkspace('campaigns', DEMO_DATASET.campaigns, [], isDemo));
+  const [schedules, setSchedules] = useState<ScheduleEvent[]>(() => loadWorkspace('schedules', DEMO_DATASET.schedules, [], isDemo));
+  const [budgets, setBudgets] = useState<BudgetLine[]>(() => loadWorkspace('budgets', DEMO_DATASET.budgets, [], isDemo));
+  const [budgetExpenses, setBudgetExpenses] = useState<BudgetExpense[]>(() => loadWorkspace('budgetExpenses', DEMO_DATASET.budgetExpenses, [], isDemo));
+  const [members, setMembers] = useState<TeamMember[]>(() => loadWorkspace('members', DEMO_DATASET.members, [], isDemo));
+  const [feedback, setFeedback] = useState<FeedbackItem[]>(() => loadWorkspace('feedback', DEMO_DATASET.feedback, [], isDemo));
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(() => loadWorkspace('auditLogs', DEMO_DATASET.auditLogs, [], isDemo));
+  const [settings, setSettings] = useState<WorkspaceSettings>(() => loadWorkspace('settings', DEMO_DATASET.settings, DEFAULT_SETTINGS, isDemo));
+
+  const previousUserKey = useRef<string | null>(user ? `${user.id}:${isDemo}` : null);
+  const hydrating = useRef(false);
 
   // Sync dark mode class on <html>
   useEffect(() => {
@@ -255,7 +261,36 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
+  // Swap datasets on sign-in / sign-out / demo entry so sample data never leaks into accounts.
   useEffect(() => {
+    const key = user ? `${user.id}:${isDemo}` : null;
+    if (key === previousUserKey.current) return;
+    previousUserKey.current = key;
+    hydrating.current = true;
+    setLeads(loadWorkspace('leads', DEMO_DATASET.leads, [], isDemo));
+    setRequests(loadWorkspace('requests', DEMO_DATASET.requests, [], isDemo));
+    setQuotes(loadWorkspace('quotes', DEMO_DATASET.quotes, [], isDemo));
+    setSources(loadWorkspace('sources', DEMO_DATASET.sources, [], isDemo));
+    setCallLogs(loadWorkspace('callLogs', DEMO_DATASET.callLogs, [], isDemo));
+    setTasks(loadWorkspace('tasks', DEMO_DATASET.tasks, [], isDemo));
+    setInbox(loadWorkspace('inbox', DEMO_DATASET.inbox, [], isDemo));
+    setTeamMessages(loadWorkspace('teamMessages', DEMO_DATASET.teamMessages, [], isDemo));
+    setTraining(loadWorkspace('training', DEMO_DATASET.training, [], isDemo));
+    setCampaigns(loadWorkspace('campaigns', DEMO_DATASET.campaigns, [], isDemo));
+    setSchedules(loadWorkspace('schedules', DEMO_DATASET.schedules, [], isDemo));
+    setBudgets(loadWorkspace('budgets', DEMO_DATASET.budgets, [], isDemo));
+    setBudgetExpenses(loadWorkspace('budgetExpenses', DEMO_DATASET.budgetExpenses, [], isDemo));
+    setMembers(loadWorkspace('members', DEMO_DATASET.members, [], isDemo));
+    setFeedback(loadWorkspace('feedback', DEMO_DATASET.feedback, [], isDemo));
+    setAuditLogs(loadWorkspace('auditLogs', DEMO_DATASET.auditLogs, [], isDemo));
+    setSettings(loadWorkspace('settings', DEMO_DATASET.settings, DEFAULT_SETTINGS, isDemo));
+  }, [user, isDemo]);
+
+  useEffect(() => {
+    if (isDemo || hydrating.current) {
+      hydrating.current = false;
+      return;
+    }
     const entries: Array<[string, unknown]> = [
       ['leads', leads],
       ['requests', requests],
@@ -300,6 +335,7 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     feedback,
     auditLogs,
     settings,
+    isDemo,
   ]);
 
   const notify = (text: string, tone: ToastMessage['tone'] = 'success') => {
@@ -414,7 +450,7 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(guestUser));
     setUser(guestUser);
     setCurrentRole('advisor');
-    notify('Entered Guest Mode', 'info');
+    notify('Demo workspace loaded with sample data', 'info');
   };
 
   const signOut = async () => {
@@ -824,24 +860,24 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const resetDemoData = () => {
-    setLeads([]);
-    setRequests([]);
-    setQuotes([]);
-    setSources([]);
-    setCallLogs([]);
-    setTasks([]);
-    setInbox([]);
-    setTeamMessages([]);
-    setTraining([]);
-    setCampaigns([]);
-    setSchedules([]);
-    setBudgets([]);
-    setBudgetExpenses([]);
-    setMembers([]);
-    setFeedback([]);
-    setAuditLogs([]);
+    setLeads(isDemo ? [...DEMO_DATASET.leads] : []);
+    setRequests(isDemo ? [...DEMO_DATASET.requests] : []);
+    setQuotes(isDemo ? [...DEMO_DATASET.quotes] : []);
+    setSources(isDemo ? [...DEMO_DATASET.sources] : []);
+    setCallLogs(isDemo ? [...DEMO_DATASET.callLogs] : []);
+    setTasks(isDemo ? [...DEMO_DATASET.tasks] : []);
+    setInbox(isDemo ? [...DEMO_DATASET.inbox] : []);
+    setTeamMessages(isDemo ? [...DEMO_DATASET.teamMessages] : []);
+    setTraining(isDemo ? [...DEMO_DATASET.training] : []);
+    setCampaigns(isDemo ? [...DEMO_DATASET.campaigns] : []);
+    setSchedules(isDemo ? [...DEMO_DATASET.schedules] : []);
+    setBudgets(isDemo ? [...DEMO_DATASET.budgets] : []);
+    setBudgetExpenses(isDemo ? [...DEMO_DATASET.budgetExpenses] : []);
+    setMembers(isDemo ? [...DEMO_DATASET.members] : []);
+    setFeedback(isDemo ? [...DEMO_DATASET.feedback] : []);
+    setAuditLogs(isDemo ? [...DEMO_DATASET.auditLogs] : []);
     setSettings(DEFAULT_SETTINGS);
-    notify('Workspace data cleared', 'info');
+    notify(isDemo ? 'Sample data restored' : 'Workspace data cleared', 'info');
   };
 
   return (
