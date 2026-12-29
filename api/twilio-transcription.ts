@@ -171,9 +171,9 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         `${base}/Calls/${callSid}/Recordings.json?PageSize=20`
       );
       let rec = (direct?.recordings || [])[0];
-      if (rec) return rec;
+      if (rec) return { rec, source: 'parent-recordings' as const };
 
-      const parent = await fetchJson<{ subresource_uris?: { recordings?: string; calls?: string } }>(
+      const parent = await fetchJson<{ subresource_uris?: { recordings?: string; calls?: string }; status?: string }>(
         `${base}/Calls/${callSid}.json`
       );
       if (parent?.subresource_uris?.recordings) {
@@ -181,10 +181,10 @@ export default async function handler(req: VercelReq, res: VercelRes) {
           `https://api.twilio.com${parent.subresource_uris.recordings}?PageSize=20`
         );
         rec = (sub?.recordings || [])[0];
-        if (rec) return rec;
+        if (rec) return { rec, source: 'parent-subresource' as const };
       }
 
-      const children = await fetchJson<{ calls?: Array<{ sid: string }> }>(
+      const children = await fetchJson<{ calls?: Array<{ sid: string; status?: string }> }>(
         `${base}/Calls.json?ParentCallSid=${encodeURIComponent(callSid)}&PageSize=20`
       );
       for (const child of children?.calls || []) {
@@ -192,31 +192,31 @@ export default async function handler(req: VercelReq, res: VercelRes) {
           `${base}/Calls/${child.sid}/Recordings.json?PageSize=20`
         );
         rec = (childRecs?.recordings || [])[0];
-        if (rec) return rec;
+        if (rec) return { rec, source: 'child-recordings' as const, childSid: child.sid };
       }
-      return undefined;
+
+      // Fallback: account recordings filtered by call sid.
+      const accountRecs = await fetchJson<{ recordings?: Array<{ sid: string; status?: string; duration?: string; call_sid?: string }> }>(
+        `${base}/Recordings.json?CallSid=${encodeURIComponent(callSid)}&PageSize=20`
+      );
+      rec = (accountRecs?.recordings || [])[0];
+      if (rec) return { rec, source: 'account-recordings' as const };
+
+      return { rec: undefined, source: 'none' as const, parentStatus: parent?.status, childCount: (children?.calls || []).length };
     };
 
-    let recording = await findRecording();
+    let found = await findRecording();
+    if (!found.rec) { await sleep(3000); found = await findRecording(); }
+    if (!found.rec) { await sleep(4000); found = await findRecording(); }
+    const recording = found.rec;
     if (!recording) {
-      await sleep(3000);
-      recording = await findRecording();
-    }
-    if (!recording) {
-      // One more attempt for slow processing.
-      await sleep(4000);
-      recording = await findRecording();
-    }
-    if (!recording) {
-      const debug = req.query?.debug === '1';
-      let debugInfo: any = undefined;
-      if (debug) {
-        const children = await fetchJson<{ calls?: Array<{ sid: string; status?: string; direction?: string }> }>(
-          `${base}/Calls.json?ParentCallSid=${encodeURIComponent(callSid)}&PageSize=20`
-        );
-        debugInfo = { childCalls: children?.calls || [] };
-      }
-      return res.status(200).json({ simulated: false, lines: [], pending: true, reason: 'recording-not-ready', ...(debugInfo ? { debug: debugInfo } : {}) });
+      return res.status(200).json({
+        simulated: false,
+        lines: [],
+        pending: true,
+        reason: 'recording-not-ready',
+        detail: `source=${found.source};parentStatus=${found.parentStatus || 'unknown'};childCount=${found.childCount ?? 'unknown'}`,
+      });
     }
 
     if (!openaiKey && !groqKey) {
