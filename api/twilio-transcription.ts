@@ -17,13 +17,8 @@ function authHeader(accountSid: string, authToken: string) {
 }
 
 async function fetchJson<T>(url: string, auth: string): Promise<T | null> {
-  try {
-    const response = await fetch(url, { headers: { Authorization: auth } });
-    if (!response.ok) return null;
-    return (await response.json()) as T;
-  } catch {
-    return null;
-  }
+  const r = await fetchJsonDebug<T>(url, auth);
+  return r.data;
 }
 
 async function fetchJsonDebug<T>(url: string, auth: string): Promise<{ data: T | null; status: number; body?: string }> {
