@@ -25,6 +25,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useCrm } from '../context/CrmContext';
+import { fetchTwilioTranscript, startTwilioCall } from '../lib/twilio';
 import type { CallLog, CareLevel, SourceContact, TranscriptLine, UrgencyLevel } from '../types/crm';
 
 type DirectoryFormType = 'care-seeker' | 'contact' | 'provider';
@@ -377,11 +378,15 @@ interface CallDialogProps {
 }
 
 const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClose, onSave }) => {
+  const { user } = useCrm();
   const [selectedId, setSelectedId] = useState(initialTargetId ?? targets[0]?.id ?? '');
   const [phase, setPhase] = useState<'setup' | 'connecting' | 'connected'>('setup');
   const [lines, setLines] = useState<TranscriptLine[]>([]);
   const [seconds, setSeconds] = useState(0);
   const [muted, setMuted] = useState(false);
+  const [callMode, setCallMode] = useState<'demo' | 'twilio'>('demo');
+  const [callSid, setCallSid] = useState<string | null>(null);
+  const [callError, setCallError] = useState('');
   const timers = useRef<number[]>([]);
   const transcriptRef = useRef<HTMLDivElement | null>(null);
 
@@ -397,9 +402,44 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
     transcriptRef.current?.scrollTo({ top: transcriptRef.current.scrollHeight, behavior: 'smooth' });
   }, [lines.length]);
 
-  const startCall = () => {
+  const startCall = async () => {
     if (!target || !script.length) return;
+    setCallError('');
     setPhase('connecting');
+
+    const result = await startTwilioCall({
+      to: target.phone,
+      contactName: target.name,
+      organization: target.organization,
+      advisorName: user?.fullName,
+    });
+
+    if (result.error) {
+      setCallError(result.error);
+      setPhase('setup');
+      return;
+    }
+
+    if (!result.simulated && result.callSid) {
+      const sid = result.callSid;
+      setCallMode('twilio');
+      setCallSid(sid);
+      setPhase('connected');
+      const tick = window.setInterval(() => setSeconds((value) => value + 1), 1000);
+      const poll = window.setInterval(async () => {
+        const transcript = await fetchTwilioTranscript(sid);
+        if (!transcript.lines.length) return;
+        setLines((current) => {
+          const known = new Set(current.map((line) => line.id));
+          const fresh = transcript.lines.filter((line) => !known.has(line.id));
+          return fresh.length ? [...current, ...fresh] : current;
+        });
+      }, 4000);
+      timers.current.push(tick, poll);
+      return;
+    }
+
+    setCallMode('demo');
     const connectTimer = window.setTimeout(() => {
       setPhase('connected');
       const tick = window.setInterval(() => setSeconds((value) => value + 1), 1000);
@@ -426,12 +466,18 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
     timers.current.push(connectTimer);
   };
 
-  const endCall = () => {
+  const endCall = async () => {
     timers.current.forEach((id) => window.clearTimeout(id));
     timers.current = [];
     if (!target) {
       onClose();
       return;
+    }
+    let finalLines = lines;
+    if (callMode === 'twilio' && callSid) {
+      const transcript = await fetchTwilioTranscript(callSid);
+      const known = new Set(finalLines.map((line) => line.id));
+      finalLines = [...finalLines, ...transcript.lines.filter((line) => !known.has(line.id))];
     }
     const now = new Date();
     onSave({
@@ -441,11 +487,11 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
       kind: target.kind,
       date: now.toISOString().slice(0, 10),
       time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      durationSeconds: Math.max(seconds, lines.length * 7),
-      summary: buildSummary(target, lines),
+      durationSeconds: Math.max(seconds, finalLines.length * 7),
+      summary: buildSummary(target, finalLines),
       actionItems: buildActionItems(target),
-      sentiment: lines.length ? 'Positive' : 'Neutral',
-      transcript: lines,
+      sentiment: finalLines.length ? 'Positive' : 'Neutral',
+      transcript: finalLines,
     });
   };
 
@@ -463,7 +509,11 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
           </span>
           <div className="min-w-0 flex-1">
             <h3 id="call-dialog-title" className="font-display text-lg font-bold leading-tight text-[#1D2D24] dark:text-white">Make a call</h3>
-            <p className="mt-1 text-xs leading-relaxed text-[#5E7366] dark:text-[#9BB7A6]">Outbound call with live AI transcription (demo simulation).</p>
+            <p className="mt-1 text-xs leading-relaxed text-[#5E7366] dark:text-[#9BB7A6]">
+              {callMode === 'twilio'
+                ? 'Live outbound call via Twilio with transcription.'
+                : 'Outbound call with AI transcription (falls back to demo when Twilio is not configured).'}
+            </p>
           </div>
           <button type="button" onClick={phase === 'setup' ? onClose : endCall} aria-label="Close call" className="rounded-lg p-1.5 text-[#768A7E] transition hover:bg-[#E9EFEA] hover:text-[#1D2D24] dark:hover:bg-[#21342A] dark:hover:text-white">
             <X className="h-4 w-4" />
@@ -496,12 +546,24 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
                   <p className="font-display text-base font-bold text-[#1D2D24] dark:text-white">{target.phone}</p>
                   <p className="truncate text-[11px] text-[#5E7366] dark:text-[#9BB7A6]">{target.name} · {target.organization}</p>
                 </div>
-                <span className="ml-auto inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-1 text-[10px] font-bold text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300"><Sparkles className="h-3 w-3" /> AI transcription on</span>
+                <span className="ml-auto inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-1 text-[10px] font-bold text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300"><Sparkles className="h-3 w-3" /> Twilio + transcription</span>
               </div>
             )}
-            <div className="flex justify-end gap-2 border-t border-[#EEF2EE] pt-4 dark:border-[#283D32]">
-              <button type="button" onClick={onClose} className="rounded-xl border border-[#DCE3DC] px-4 py-2.5 text-xs font-semibold text-[#4D6256] dark:border-[#283D32] dark:text-[#B4C7BC]">Cancel</button>
-              <button type="button" onClick={startCall} className="inline-flex items-center gap-1.5 rounded-xl bg-[#2F4F3E] px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-[#253F31]"><Phone className="h-3.5 w-3.5" /> Start call</button>
+            {callError && (
+              <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[11px] font-medium text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
+                {callError}
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#EEF2EE] pt-4 dark:border-[#283D32]">
+              {target && (
+                <a href={`tel:${target.phone.replace(/[^\d+]/g, '')}`} className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5A7D6A] hover:underline dark:text-[#9BB7A6]">
+                  <Phone className="h-3 w-3" /> Call from device
+                </a>
+              )}
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={onClose} className="rounded-xl border border-[#DCE3DC] px-4 py-2.5 text-xs font-semibold text-[#4D6256] dark:border-[#283D32] dark:text-[#B4C7BC]">Cancel</button>
+                <button type="button" onClick={startCall} className="inline-flex items-center gap-1.5 rounded-xl bg-[#2F4F3E] px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-[#253F31]"><Phone className="h-3.5 w-3.5" /> Start call</button>
+              </div>
             </div>
           </div>
         )}
@@ -531,7 +593,7 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
             <div className="px-6 py-4">
               <div className="mb-2 flex items-center justify-between gap-2">
                 <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-[#5A7D6A] dark:text-[#9BB7A6]"><Sparkles className="h-3.5 w-3.5" /> Live transcription</p>
-                <span className="text-[10px] text-[#9AAEA1] dark:text-[#7E9587]">{lines.length}/{script.length} segments</span>
+                <span className="text-[10px] text-[#9AAEA1] dark:text-[#7E9587]">{lines.length}{callMode === 'twilio' ? '' : `/${script.length}`} segments</span>
               </div>
               <div ref={transcriptRef} className="h-56 space-y-2.5 overflow-y-auto rounded-xl border border-[#EEF2EE] bg-[#FAFBF9] p-3 dark:border-[#283D32] dark:bg-[#111B16]">
                 {lines.length === 0 ? (
@@ -547,13 +609,21 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
                   ))
                 )}
               </div>
-              <p className="mt-2 text-[10px] text-[#9AAEA1] dark:text-[#7E9587]">Transcription is simulated for this demo workspace.</p>
+              <p className="mt-2 text-[10px] text-[#9AAEA1] dark:text-[#7E9587]">
+                {callMode === 'twilio'
+                  ? `Live call via Twilio${callSid ? ` (${callSid.slice(0, 12)}…)` : ''}. Transcription is fetched from Twilio as speech is processed.`
+                  : 'Twilio is not configured on this deployment — running a simulated transcription.'}
+              </p>
             </div>
             <div className="flex items-center justify-between gap-2 border-t border-[#EEF2EE] bg-[#FAFBF9] px-6 py-4 dark:border-[#283D32] dark:bg-[#111B16]">
-              <button type="button" onClick={() => setMuted((value) => !value)} className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${muted ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300' : 'border-[#DCE3DC] text-[#4D6256] dark:border-[#283D32] dark:text-[#B4C7BC]'}`}>
-                {muted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />} {muted ? 'Unmute' : 'Mute'}
-              </button>
-              <button type="button" onClick={endCall} className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-rose-700"><PhoneOff className="h-3.5 w-3.5" /> End &amp; save call</button>
+              {callMode === 'demo' ? (
+                <button type="button" onClick={() => setMuted((value) => !value)} className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${muted ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300' : 'border-[#DCE3DC] text-[#4D6256] dark:border-[#283D32] dark:text-[#B4C7BC]'}`}>
+                  {muted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />} {muted ? 'Unmute' : 'Mute'}
+                </button>
+              ) : (
+                <span className="text-[10px] text-[#9AAEA1] dark:text-[#7E9587]">Call ends when either party hangs up.</span>
+              )}
+              <button type="button" onClick={endCall} className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-rose-700"><PhoneOff className="h-3.5 w-3.5" /> {callMode === 'twilio' ? 'Save & close' : 'End & save call'}</button>
             </div>
           </div>
         )}
