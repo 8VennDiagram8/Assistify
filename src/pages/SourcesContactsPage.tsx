@@ -483,6 +483,13 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
         },
       });
       connectionRef.current = connection;
+      const captureSid = () => {
+        const params = (connection as unknown as { parameters?: Record<string, string> }).parameters || {};
+        const next = params.CallSid || params.callSid || params.call_sid || null;
+        if (next) callSidRef.current = next;
+      };
+      connection.on('accept', captureSid);
+      connection.on('ringing', captureSid);
       connection.on('mute', (isMuted) => setMuted(isMuted));
       connection.on('error', (error) => {
         clearTimers();
@@ -490,17 +497,32 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
         setPhase('setup');
       });
       connection.on('disconnect', () => {
+        captureSid();
         clearTimers();
         void saveCallLog();
       });
 
-      const sid = ((connection as unknown as { parameters?: { CallSid?: string; callSid?: string } }).parameters?.CallSid)
-        || ((connection as unknown as { parameters?: { CallSid?: string; callSid?: string } }).parameters?.callSid)
-        || null;
+      const readSid = () => {
+        const params = (connection as unknown as { parameters?: Record<string, string> }).parameters || {};
+        return params.CallSid || params.callSid || params.call_sid || null;
+      };
+      let sid = readSid();
       callModeRef.current = 'twilio';
       callSidRef.current = sid;
       setCallMode('twilio');
       setPhase('connected');
+      // CallSid may be populated shortly after connect; poll briefly.
+      if (!sid) {
+        const sidPoll = window.setInterval(() => {
+          const next = readSid();
+          if (next) {
+            callSidRef.current = next;
+            window.clearInterval(sidPoll);
+          }
+        }, 500);
+        window.setTimeout(() => window.clearInterval(sidPoll), 10000);
+        timers.current.push(sidPoll);
+      }
       const tick = window.setInterval(() => setSeconds((value) => value + 1), 1000);
       timers.current.push(tick);
       if (sid) {
