@@ -1,10 +1,8 @@
-import type { VercelRequest, VercelResponse } from '@vercel/node';
+export const config = { runtime: 'nodejs' };
 
 function normalizePhone(raw: string): string | null {
-  const cleaned = raw.replace(/[^\d+]/g, '');
-  if (cleaned.startsWith('+')) {
-    return /^\+[1-9]\d{7,14}$/.test(cleaned) ? cleaned : null;
-  }
+  const cleaned = String(raw || '').replace(/[^\d+]/g, '');
+  if (cleaned.startsWith('+')) return /^\+[1-9]\d{7,14}$/.test(cleaned) ? cleaned : null;
   const digits = cleaned.replace(/\D/g, '');
   if (digits.length === 10) return `+1${digits}`;
   if (digits.length === 11 && digits.startsWith('1')) return `+${digits}`;
@@ -13,7 +11,7 @@ function normalizePhone(raw: string): string | null {
 }
 
 function escapeXml(value: string): string {
-  return value
+  return String(value)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -21,37 +19,34 @@ function escapeXml(value: string): string {
     .replace(/'/g, '&apos;');
 }
 
-export default async function handler(req: VercelRequest, res: VercelResponse) {
+export default async function handler(req: any, res: any) {
   try {
-    if (req.method !== 'POST') {
-      return res.status(405).type('text/xml').send('<Response/>');
-    }
-
-    const body = (req.body && typeof req.body === 'object') ? req.body as Record<string, unknown> : {};
-    const rawTo = String(body.to || body.To || body.destination || req.query?.to || '');
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const query = req.query && typeof req.query === 'object' ? req.query : {};
+    const rawTo = body.to || body.To || body.destination || query.to || query.To || '';
     const phone = normalizePhone(rawTo);
 
-    const fromNumber = process.env.TWILIO_PHONE_NUMBER;
-    const baseUrl = (process.env.PUBLIC_BASE_URL || `https://${req.headers.host || 'assistify-topaz.vercel.app'}`).replace(/\/$/, '');
+    const fromNumber = process.env.TWILIO_PHONE_NUMBER || '';
+    const host = req.headers?.host || 'assistify-topaz.vercel.app';
+    const proto = req.headers?.['x-forwarded-proto'] || 'https';
+    const baseUrl = (process.env.PUBLIC_BASE_URL || `${proto}://${host}`).replace(/\/$/, '');
 
     if (!phone || !fromNumber) {
-      return res.status(200).type('text/xml').send('<Response><Hangup/></Response>');
+      res.status(200);
+      res.setHeader('Content-Type', 'text/xml; charset=utf-8');
+      return res.send('<?xml version="1.0" encoding="UTF-8"?><Response><Hangup/></Response>');
     }
 
     const callback = `${baseUrl}/api/twilio-transcription`;
-    // Two-way audio bridge between the browser (Twilio Client) and the destination phone.
-    // Greetings intentionally omitted. Recording enabled for post-call AI transcription.
-    const twiml = `<?xml version="1.0" encoding="UTF-8"?>
-<Response>
-  <Dial callerId="${escapeXml(fromNumber)}" answerOnBridge="true" record="true" recordingStatusCallback="${escapeXml(callback)}" recordingStatusCallbackEvent="completed">
-    <Number>${escapeXml(phone)}</Number>
-  </Dial>
-</Response>`;
+    const twiml = `<?xml version="1.0" encoding="UTF-8"?><Response><Dial callerId="${escapeXml(fromNumber)}" answerOnBridge="true" record="true" recordingStatusCallback="${escapeXml(callback)}" recordingStatusCallbackEvent="completed"><Number>${escapeXml(phone)}</Number></Dial></Response>`;
 
-    return res.status(200).type('text/xml').send(twiml);
+    res.status(200);
+    res.setHeader('Content-Type', 'text/xml; charset=utf-8');
+    return res.send(twiml);
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Twilio app error';
-    console.error('twilio-app error:', message);
-    return res.status(200).type('text/xml').send('<Response><Hangup/></Response>');
+    console.error('twilio-app error', error);
+    res.status(200);
+    res.setHeader('Content-Type', 'text/xml; charset=utf-8');
+    return res.send('<?xml version="1.0" encoding="UTF-8"?><Response><Hangup/></Response>');
   }
 }
