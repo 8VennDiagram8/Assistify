@@ -9,8 +9,6 @@ function getCreds() {
     authToken: process.env.TWILIO_AUTH_TOKEN || '',
     geminiKey: process.env.GEMINI_API_KEY || '',
     geminiModel: process.env.GEMINI_TRANSCRIBE_MODEL || 'gemini-transcribe-1',
-    openaiKey: process.env.OPENAI_API_KEY || '',
-    groqKey: process.env.GROQ_API_KEY || '',
   };
 }
 
@@ -36,7 +34,6 @@ function toLines(text: string): Array<{ id: string; speaker: 'Contact' | 'Assist
   const cleaned = String(text || '').replace(/\r/g, '').trim();
   if (!cleaned) return [];
 
-  // If Gemini returned labeled lines, keep them.
   const labeled: Array<{ speaker: 'Contact' | 'Assistify AI'; text: string }> = [];
   for (const raw of cleaned.split('\n')) {
     const line = raw.trim();
@@ -48,7 +45,10 @@ function toLines(text: string): Array<{ id: string; speaker: 'Contact' | 'Assist
       labeled.push({ speaker, text: m[2].trim() });
     }
   }
-  const source = labeled.length ? labeled : cleaned.replace(/\s+/g, ' ').match(/[^.!?]+[.!?]?/g)?.map((p) => ({ speaker: 'Contact' as const, text: p.trim() })).filter((p) => p.text) || [{ speaker: 'Contact' as const, text: cleaned }];
+  const source = labeled.length
+    ? labeled
+    : cleaned.replace(/\s+/g, ' ').match(/[^.!?]+[.!?]?/g)?.map((p) => ({ speaker: 'Contact' as const, text: p.trim() })).filter((p) => p.text)
+      || [{ speaker: 'Contact' as const, text: cleaned }];
 
   const chunks: Array<{ speaker: 'Contact' | 'Assistify AI'; text: string }> = [];
   for (const item of source) {
@@ -61,7 +61,7 @@ function toLines(text: string): Array<{ id: string; speaker: 'Contact' | 'Assist
     if (current) chunks.push({ speaker: item.speaker, text: current });
   }
 
-  return chunks.slice(0, 100).map((chunk, index) => {
+  return chunks.slice(0, 120).map((chunk, index) => {
     const seconds = index * 8;
     const mm = String(Math.floor(seconds / 60)).padStart(2, '0');
     const ss = String(seconds % 60).padStart(2, '0');
@@ -100,59 +100,53 @@ async function downloadRecording(accountSid: string, auth: string, recordingSid:
 }
 
 async function transcribeWithGemini(audio: Buffer, apiKey: string, model: string): Promise<{ text: string | null; detail?: string }> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const body = {
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          {
-            text:
-              'Transcribe this phone call audio accurately. Return plain text only. ' +
-              'If you can identify speakers, label each line as "Contact:" or "Advisor:" on its own line. ' +
-              'Do not add summaries, headings, or timestamps.',
-          },
-          {
-            inline_data: {
-              mime_type: 'audio/mpeg',
-              data: audio.toString('base64'),
-            },
-          },
-        ],
-      },
-    ],
-    generationConfig: { temperature: 0.1 },
-  };
-
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const bodyText = await response.text();
-  if (!response.ok) return { text: null, detail: `gemini-${response.status}:${bodyText.slice(0, 220)}` };
-
   try {
-    const data = JSON.parse(bodyText) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      promptFeedback?: { blockReason?: string };
-    };
-    const text = (data.candidates?.[0]?.content?.parts || [])
-      .map((part) => part.text || '')
-      .join('\n')
-      .trim();
+    const { GoogleGenAI, createUserContent, createPartFromUri } = await import('@google/genai');
+    const ai = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: 'v1beta' } });
+
+    // Upload the recording file to Gemini Files API, then transcribe.
+    const blob = new Blob([new Uint8Array(audio)], { type: 'audio/mp3' });
+    let uploaded = await ai.files.upload({
+      file: blob,
+      config: { mimeType: 'audio/mp3', displayName: 'call-recording.mp3' },
+    });
+
+    // Some uploads need processing before they can be used.
+    let name = (uploaded as any).name || (uploaded as any).file?.name;
+    for (let i = 0; i < 6 && name; i += 1) {
+      const state = String((uploaded as any).state || (uploaded as any).file?.state || '').toUpperCase();
+      if (!state || state === 'ACTIVE') break;
+      if (state === 'FAILED') return { text: null, detail: `gemini-file-${state.toLowerCase()}` };
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      uploaded = await (ai.files as any).get({ name });
+      name = (uploaded as any).name || (uploaded as any).file?.name || name;
+    }
+
+    const uri = (uploaded as any).uri || (uploaded as any).file?.uri;
+    const mimeType = (uploaded as any).mimeType || (uploaded as any).file?.mimeType || 'audio/mp3';
+    if (!uri) {
+      return { text: null, detail: 'gemini-upload-missing-uri' };
+    }
+
+    const response = await ai.models.generateContent({
+      model,
+      contents: createUserContent([
+        createPartFromUri(uri, mimeType),
+        'Transcribe this phone call audio accurately. If you can identify speakers, label each line as "Contact:" or "Advisor:". Return only the transcript.',
+      ]),
+    });
+
+    const text = (response as any).text?.trim?.() || '';
     if (text) return { text };
-    const block = data.promptFeedback?.blockReason;
-    return { text: null, detail: block ? `gemini-blocked:${block}` : 'gemini-empty-response' };
-  } catch {
-    return { text: null, detail: 'gemini-invalid-json' };
+    return { text: null, detail: 'gemini-empty-response' };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { text: null, detail: `gemini-error:${message.slice(0, 260)}` };
   }
 }
 
 export default async function handler(req: VercelReq, res: VercelRes) {
   if (req.method === 'POST') {
-    // Twilio recordingStatusCallback webhook. We don't need to persist server-side;
-    // the frontend polls GET after the call and we transcribe on demand.
     res.status(200);
     res.setHeader('Content-Type', 'text/xml; charset=utf-8');
     return res.send('<?xml version="1.0" encoding="UTF-8"?><Response/>');
@@ -175,7 +169,6 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   const base = `https://api.twilio.com/2010-04-01/Accounts/${accountSid}`;
 
   try {
-    // Find recording for the call (parent, subresource, child legs, then account fallback).
     const findRecording = async () => {
       const direct = await fetchJson<{ recordings?: Array<{ sid: string; status?: string; duration?: string }> }>(
         `${base}/Calls/${callSid}/Recordings.json?PageSize=20`
@@ -239,7 +232,6 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       });
     }
 
-    // Download recording (retry; Twilio may still be processing it).
     let audio: Buffer | null = null;
     let downloadDetail = '';
     for (let attempt = 0; attempt < 4; attempt += 1) {
