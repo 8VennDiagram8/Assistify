@@ -26,6 +26,18 @@ async function fetchJson<T>(url: string, auth: string): Promise<T | null> {
   }
 }
 
+async function fetchJsonDebug<T>(url: string, auth: string): Promise<{ data: T | null; status: number; body?: string }> {
+  try {
+    const response = await fetch(url, { headers: { Authorization: auth } });
+    const status = response.status;
+    const text = await response.text();
+    if (!response.ok) return { data: null, status, body: text.slice(0, 300) };
+    try { return { data: JSON.parse(text) as T, status }; } catch { return { data: null, status, body: text.slice(0, 300) }; }
+  } catch (error) {
+    return { data: null, status: 0, body: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 async function sleep(ms: number) {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -169,6 +181,21 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   const base = `https://api.twilio.com/2010-04-01/Accounts/${accountSid}`;
 
   try {
+    if (req.query?.debug === '1') {
+      const call = await fetchJsonDebug<any>(`${base}/Calls/${callSid}.json`, auth);
+      const recs = await fetchJsonDebug<any>(`${base}/Calls/${callSid}/Recordings.json?PageSize=20`, auth);
+      const children = await fetchJsonDebug<any>(`${base}/Calls.json?ParentCallSid=${encodeURIComponent(callSid)}&PageSize=20`, auth);
+      const accountRecs = await fetchJsonDebug<any>(`${base}/Recordings.json?CallSid=${encodeURIComponent(callSid)}&PageSize=20`, auth);
+      return res.status(200).json({
+        debug: true,
+        hasGeminiKey: Boolean(geminiKey),
+        model: geminiModel,
+        call: { status: call.status, body: call.body, sid: call.data?.sid, callStatus: call.data?.status, parentCallSid: call.data?.parent_call_sid },
+        recordings: { status: recs.status, body: recs.body, count: recs.data?.recordings?.length ?? null, first: recs.data?.recordings?.[0]?.sid || null },
+        children: { status: children.status, body: children.body, count: children.data?.calls?.length ?? null, first: children.data?.calls?.[0]?.sid || null },
+        accountRecordings: { status: accountRecs.status, body: accountRecs.body, count: accountRecs.data?.recordings?.length ?? null, first: accountRecs.data?.recordings?.[0]?.sid || null },
+      });
+    }
     const findRecording = async () => {
       const direct = await fetchJson<{ recordings?: Array<{ sid: string; status?: string; duration?: string }> }>(
         `${base}/Calls/${callSid}/Recordings.json?PageSize=20`
