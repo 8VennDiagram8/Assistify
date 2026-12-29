@@ -367,7 +367,7 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const found = users.find((u) => u.email.toLowerCase() === cleanEmail && u.password === password);
     if (!found) {
-      return { error: 'Invalid email or password. Create an account if you are new.' };
+      return { error: 'Invalid email or password. Ask your workspace admin for an invitation.' };
     }
     const sessionUser: AuthUser = {
       id: found.id,

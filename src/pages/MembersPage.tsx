@@ -18,7 +18,8 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useCrm } from '../context/CrmContext';
-import { sendEmailViaResend } from '../lib/supabase';
+import { isSupabaseConfigured, sendEmailViaResend } from '../lib/supabase';
+import { inviteUser } from '../lib/inviteUser';
 import type { TeamMember, UserRole } from '../types/crm';
 
 type Status = TeamMember['status'];
@@ -154,6 +155,7 @@ export const MembersPage: React.FC = () => {
   const [dialog, setDialog] = useState<MemberDialog>(null);
   const [form, setForm] = useState<MemberForm>(EMPTY_FORM);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [inviteError, setInviteError] = useState('');
   const [sending, setSending] = useState(false);
 
   const roleData = ROLES.map((role) => ({ label: role, value: members.filter((member) => member.role === role).length }));
@@ -188,11 +190,13 @@ export const MembersPage: React.FC = () => {
   const closeDialog = () => {
     setDialog(null);
     setErrors({});
+    setInviteError('');
   };
 
   const openInvite = () => {
     setForm(EMPTY_FORM);
     setErrors({});
+    setInviteError('');
     setDialog({ mode: 'invite' });
   };
 
@@ -233,14 +237,40 @@ export const MembersPage: React.FC = () => {
     }
 
     setSending(true);
-    await sendEmailViaResend({
-      to: form.email.trim(),
-      recipientName: form.fullName.trim(),
-      subject: 'You are invited to Assistify CRM',
-      body: `You have been invited to join Assistify CRM as a ${form.role} in the ${form.region} region.`,
-      category: 'team_invite',
-    });
-    setSending(false);
+    setInviteError('');
+
+    if (isSupabaseConfigured) {
+      const result = await inviteUser({
+        email: form.email.trim(),
+        fullName: form.fullName.trim(),
+        role: form.role,
+      });
+      setSending(false);
+      if (result.error) {
+        setInviteError(result.error);
+        return;
+      }
+      if (result.simulated) {
+        await sendEmailViaResend({
+          to: form.email.trim(),
+          recipientName: form.fullName.trim(),
+          subject: 'You are invited to Assistify CRM',
+          body: `You have been invited to join Assistify CRM as a ${form.role} in the ${form.region} region.`,
+          category: 'team_invite',
+        });
+      }
+      notify(result.message || `Invitation sent to ${form.email.trim()}`);
+    } else {
+      await sendEmailViaResend({
+        to: form.email.trim(),
+        recipientName: form.fullName.trim(),
+        subject: 'You are invited to Assistify CRM',
+        body: `You have been invited to join Assistify CRM as a ${form.role} in the ${form.region} region.`,
+        category: 'team_invite',
+      });
+      setSending(false);
+    }
+
     inviteMember({
       fullName: form.fullName.trim(),
       email: form.email.trim(),
@@ -434,7 +464,12 @@ export const MembersPage: React.FC = () => {
                   <input id="member-region" value={form.region} onChange={(e) => patchForm({ region: e.target.value })} placeholder="e.g. Oakridge" className={inputClass(Boolean(errors.region))} />
                 </Field>
               </div>
-              {dialog.mode === 'invite' && <p className="flex items-center gap-1.5 rounded-xl bg-[#FAFBF9] px-3 py-2.5 text-[11px] text-[#5E7366] dark:bg-[#111B16] dark:text-[#9BB7A6]"><Clock className="h-3.5 w-3.5" /> The new member will start with an “Invited” status.</p>}
+              {inviteError && (
+                <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[11px] font-medium text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
+                  {inviteError}
+                </div>
+              )}
+              {dialog.mode === 'invite' && <p className="flex items-center gap-1.5 rounded-xl bg-[#FAFBF9] px-3 py-2.5 text-[11px] text-[#5E7366] dark:bg-[#111B16] dark:text-[#9BB7A6]"><Clock className="h-3.5 w-3.5" /> {isSupabaseConfigured ? 'Supabase will email a password setup link pointing to your live site.' : 'The new member will start with an “Invited” status.'}</p>}
             </div>
             <div className="flex justify-end gap-2 border-t border-[#EEF2EE] bg-[#FAFBF9] px-6 py-4 dark:border-[#283D32] dark:bg-[#111B16]">
               <button type="button" onClick={closeDialog} className="rounded-xl border border-[#DCE3DC] bg-white px-4 py-2.5 text-xs font-semibold text-[#4D6256] dark:border-[#283D32] dark:bg-[#18261F] dark:text-[#B4C7BC]">Cancel</button>

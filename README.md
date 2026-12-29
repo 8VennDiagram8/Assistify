@@ -26,7 +26,23 @@ npm run build
 Copy `.env.example` to `.env.local` (and configure the same keys in Vercel Project Settings):
 - `VITE_SUPABASE_URL`
 - `VITE_SUPABASE_ANON_KEY`
+- `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` (server-side only, used by `/api/invite-user`)
+- `PUBLIC_BASE_URL` (e.g. `https://assistify-topaz.vercel.app`)
 - `RESEND_API_KEY`
 - `RESEND_FROM_EMAIL`
+- `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER` (server-side only, used by `/api/make-call`)
+
+> Never commit real secrets or place service-role/auth tokens in `VITE_*` variables.
+
+## Supabase Auth URL configuration
+Supabase builds invite/confirmation/recovery email links from **Authentication → URL Configuration → Site URL**. If it is set to `http://localhost:5173`, invited staff receive links pointing to localhost.
+
+Set these in the Supabase dashboard (and in Supabase CLI config if you use it):
+- **Site URL**: `https://assistify-topaz.vercel.app`
+- **Redirect URLs**: `https://assistify-topaz.vercel.app/**`
+
+The `/api/invite-user` endpoint also passes `redirectTo: PUBLIC_BASE_URL` when inviting users via the Admin API, so invitation links always open the deployed app.
+
+Staff accounts are created only by an admin from **Members → Invite member**; public sign-up is disabled — the sign-in screen is for employees only.
 
 > Without Supabase or Resend keys configured, Assistify automatically runs in **local-persisted PWA demo mode** (`localStorage`) so you can test every workflow immediately.
