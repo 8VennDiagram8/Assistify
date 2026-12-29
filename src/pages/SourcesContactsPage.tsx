@@ -21,6 +21,8 @@ import {
   User,
   Users,
   UserCheck,
+  Volume2,
+  VolumeX,
   X,
   type LucideIcon,
 } from 'lucide-react';
@@ -384,11 +386,11 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
   const [lines, setLines] = useState<TranscriptLine[]>([]);
   const [seconds, setSeconds] = useState(0);
   const [muted, setMuted] = useState(false);
+  const [speaker, setSpeaker] = useState(true);
   const [callMode, setCallMode] = useState<'demo' | 'twilio'>('demo');
   const [callSid, setCallSid] = useState<string | null>(null);
   const [callError, setCallError] = useState('');
   const timers = useRef<number[]>([]);
-  const transcriptRef = useRef<HTMLDivElement | null>(null);
 
   const target = targets.find((item) => item.id === selectedId) ?? targets[0];
   const script = target ? buildScript(target) : [];
@@ -397,10 +399,6 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
     const ids = timers.current;
     return () => ids.forEach((id) => window.clearTimeout(id));
   }, []);
-
-  useEffect(() => {
-    transcriptRef.current?.scrollTo({ top: transcriptRef.current.scrollHeight, behavior: 'smooth' });
-  }, [lines.length]);
 
   const startCall = async () => {
     if (!target || !script.length) return;
@@ -511,8 +509,8 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
             <h3 id="call-dialog-title" className="font-display text-lg font-bold leading-tight text-[#1D2D24] dark:text-white">Make a call</h3>
             <p className="mt-1 text-xs leading-relaxed text-[#5E7366] dark:text-[#9BB7A6]">
               {callMode === 'twilio'
-                ? 'Live outbound call via Twilio with transcription.'
-                : 'Outbound call with AI transcription (falls back to demo when Twilio is not configured).'}
+                ? 'Live outbound call via Twilio.'
+                : 'Outbound call via Twilio (demo fallback when not configured).'}
             </p>
           </div>
           <button type="button" onClick={phase === 'setup' ? onClose : endCall} aria-label="Close call" className="rounded-lg p-1.5 text-[#768A7E] transition hover:bg-[#E9EFEA] hover:text-[#1D2D24] dark:hover:bg-[#21342A] dark:hover:text-white">
@@ -546,7 +544,7 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
                   <p className="font-display text-base font-bold text-[#1D2D24] dark:text-white">{target.phone}</p>
                   <p className="truncate text-[11px] text-[#5E7366] dark:text-[#9BB7A6]">{target.name} · {target.organization}</p>
                 </div>
-                <span className="ml-auto inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-1 text-[10px] font-bold text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300"><Sparkles className="h-3 w-3" /> Twilio + transcription</span>
+                <span className="ml-auto inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-1 text-[10px] font-bold text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300"><PhoneCall className="h-3 w-3" /> Twilio call</span>
               </div>
             )}
             {callError && (
@@ -578,53 +576,65 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
         )}
 
         {phase === 'connected' && target && (
-          <div>
-            <div className="flex items-center gap-3 border-b border-[#EEF2EE] px-6 py-4 dark:border-[#283D32]">
-              <span className="grid h-10 w-10 place-items-center rounded-full bg-[#E9EFEA] text-[#2F4F3E] dark:bg-[#21342A] dark:text-[#C8DBD0]"><User className="h-4 w-4" /></span>
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-bold text-[#1D2D24] dark:text-white">{target.name}</p>
-                <p className="truncate text-[11px] text-[#5E7366] dark:text-[#9BB7A6]">{target.organization}</p>
+          <div className="bg-[#233B2E] px-6 py-10 text-white dark:bg-[#0F1914]">
+            <div className="flex flex-col items-center text-center">
+              <div className="relative">
+                <span className="absolute inset-0 animate-ping rounded-full bg-white/10" />
+                <span className="relative grid h-20 w-20 place-items-center rounded-full bg-[#C8A96A] font-display text-2xl font-bold text-[#1D2D24]">
+                  {target.name.split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase() ?? '').join('')}
+                </span>
               </div>
-              <div className="text-right">
-                <p className="font-mono text-sm font-bold text-[#1D2D24] dark:text-white">{formatDuration(seconds)}</p>
-                <p className="flex items-center justify-end gap-1 text-[10px] font-bold uppercase tracking-wide text-rose-600 dark:text-rose-400"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-500" /> Live</p>
-              </div>
-            </div>
-            <div className="px-6 py-4">
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-[#5A7D6A] dark:text-[#9BB7A6]"><Sparkles className="h-3.5 w-3.5" /> Live transcription</p>
-                <span className="text-[10px] text-[#9AAEA1] dark:text-[#7E9587]">{lines.length}{callMode === 'twilio' ? '' : `/${script.length}`} segments</span>
-              </div>
-              <div ref={transcriptRef} className="h-56 space-y-2.5 overflow-y-auto rounded-xl border border-[#EEF2EE] bg-[#FAFBF9] p-3 dark:border-[#283D32] dark:bg-[#111B16]">
-                {lines.length === 0 ? (
-                  <p className="py-16 text-center text-xs text-[#9AAEA1] dark:text-[#7E9587]">Listening... the transcript will appear here.</p>
-                ) : (
-                  lines.map((line) => (
-                    <div key={line.id} className={`flex ${line.speaker === 'Advisor' ? 'justify-end' : 'justify-start'}`}>
-                      <div className={`max-w-[85%] rounded-xl px-3 py-2 ${line.speaker === 'Advisor' ? 'bg-[#2F4F3E] text-white' : 'border border-[#DCE3DC] bg-white text-[#1D2D24] dark:border-[#283D32] dark:bg-[#18261F] dark:text-white'}`}>
-                        <p className="mb-1 flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-wide opacity-70">{line.speaker === 'Advisor' ? <User className="h-2.5 w-2.5" /> : <Users className="h-2.5 w-2.5" />}{line.speaker} · {line.timestamp}</p>
-                        <p className="text-[11px] leading-relaxed">{line.text}</p>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-              <p className="mt-2 text-[10px] text-[#9AAEA1] dark:text-[#7E9587]">
-                {callMode === 'twilio'
-                  ? `Live call via Twilio${callSid ? ` (${callSid.slice(0, 12)}…)` : ''}. Transcription is fetched from Twilio as speech is processed.`
-                  : 'Twilio is not configured on this deployment — running a simulated transcription.'}
+              <p className="font-display mt-5 text-xl font-bold">{target.name}</p>
+              <p className="mt-1 font-mono text-xs text-[#D1E0D6]">{target.phone}</p>
+              <p className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-[11px] font-semibold text-[#E7D3A3]">
+                <Building2 className="h-3 w-3" /> From {target.organization} · {target.kind}
+              </p>
+              <p className="mt-6 font-mono text-2xl font-bold tracking-wider">{formatDuration(seconds)}</p>
+              <p className="mt-1.5 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-[#D1E0D6]">
+                <span className="h-2 w-2 animate-pulse rounded-full bg-rose-500" /> Live · {callMode === 'twilio' ? 'Via Twilio' : 'Demo call'}
               </p>
             </div>
-            <div className="flex items-center justify-between gap-2 border-t border-[#EEF2EE] bg-[#FAFBF9] px-6 py-4 dark:border-[#283D32] dark:bg-[#111B16]">
-              {callMode === 'demo' ? (
-                <button type="button" onClick={() => setMuted((value) => !value)} className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${muted ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300' : 'border-[#DCE3DC] text-[#4D6256] dark:border-[#283D32] dark:text-[#B4C7BC]'}`}>
-                  {muted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />} {muted ? 'Unmute' : 'Mute'}
-                </button>
-              ) : (
-                <span className="text-[10px] text-[#9AAEA1] dark:text-[#7E9587]">Call ends when either party hangs up.</span>
-              )}
-              <button type="button" onClick={endCall} className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-rose-700"><PhoneOff className="h-3.5 w-3.5" /> {callMode === 'twilio' ? 'Save & close' : 'End & save call'}</button>
+
+            <div className="mt-10 flex items-center justify-center gap-4">
+              <button
+                type="button"
+                onClick={() => setMuted((value) => !value)}
+                aria-label={muted ? 'Unmute' : 'Mute'}
+                className="flex flex-col items-center gap-1.5"
+              >
+                <span className={`grid h-12 w-12 place-items-center rounded-full border transition ${muted ? 'border-white/40 bg-white text-[#1D2D24]' : 'border-white/15 bg-white/10 text-white hover:bg-white/20'}`}>
+                  {muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+                </span>
+                <span className="text-[10px] font-semibold text-[#D1E0D6]">{muted ? 'Unmute' : 'Mute'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSpeaker((value) => !value)}
+                aria-label={speaker ? 'Mute speaker' : 'Speaker'}
+                className="flex flex-col items-center gap-1.5"
+              >
+                <span className={`grid h-12 w-12 place-items-center rounded-full border transition ${speaker ? 'border-white/40 bg-white text-[#1D2D24]' : 'border-white/15 bg-white/10 text-white hover:bg-white/20'}`}>
+                  {speaker ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
+                </span>
+                <span className="text-[10px] font-semibold text-[#D1E0D6]">Speaker</span>
+              </button>
+              <button
+                type="button"
+                onClick={endCall}
+                aria-label="End and save call"
+                className="flex flex-col items-center gap-1.5"
+              >
+                <span className="grid h-14 w-14 place-items-center rounded-full bg-rose-600 text-white shadow-lg transition hover:bg-rose-700">
+                  <PhoneOff className="h-6 w-6" />
+                </span>
+                <span className="text-[10px] font-semibold text-[#D1E0D6]">End &amp; save</span>
+              </button>
             </div>
+            <p className="mt-7 text-center text-[10px] text-[#9BB7A6]">
+              {callMode === 'twilio'
+                ? 'The phone call ends when either party hangs up. AI transcription will be available in Call Logs after the call.'
+                : 'Demo call — AI transcription will be available in Call Logs after the call.'}
+            </p>
           </div>
         )}
       </div>
