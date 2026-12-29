@@ -32,6 +32,13 @@ Copy `.env.example` to `.env.local` (and configure the same keys in Vercel Proje
 - `RESEND_FROM_EMAIL`
 - `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, `TWILIO_TWIML_APP_SID` (server-side only, used by `/api/twilio-token`, `/api/twilio-app`, `/api/make-call`)
 
+## Cross-device CRM data sync (Supabase)
+Run `supabase/workspace_state.sql` in the Supabase SQL Editor. This creates a shared `workspace_state` row (RLS-protected for authenticated users) where the app stores the CRM workspace JSON.
+
+- Signed-in users: share one global workspace (everyone can view/edit/update/remove the same data), synced across devices.
+- Demo/guest mode: local sample data only (never synced).
+- If the table is missing, the app falls back to local device storage.
+
 ## Two-way web calling with Twilio
 The Sources & Contacts call dialog uses the Twilio Voice JS SDK for true two-way browser-to-phone audio (microphone + speaker, mute, live timer, and hang-up that ends both legs). To enable it:
 1. In Twilio Console → **Voice → TwiML Apps**, create an app (or use an existing one) with **Voice webhook** set to `https://assistify-topaz.vercel.app/api/twilio-app` (HTTP POST).
