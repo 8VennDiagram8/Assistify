@@ -389,12 +389,18 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
   const [muted, setMuted] = useState(false);
   const [speaker, setSpeaker] = useState(true);
   const [callMode, setCallMode] = useState<'demo' | 'twilio'>('demo');
-  const [callSid, setCallSid] = useState<string | null>(null);
   const [callError, setCallError] = useState('');
   const timers = useRef<number[]>([]);
   const deviceRef = useRef<TwilioDevice | null>(null);
   const connectionRef = useRef<TwilioCall | null>(null);
   const savedRef = useRef(false);
+  const linesRef = useRef<TranscriptLine[]>([]);
+  const secondsRef = useRef(0);
+  const callSidRef = useRef<string | null>(null);
+  const callModeRef = useRef<'demo' | 'twilio'>('demo');
+
+  useEffect(() => { linesRef.current = lines; }, [lines]);
+  useEffect(() => { secondsRef.current = seconds; }, [seconds]);
 
   const target = targets.find((item) => item.id === selectedId) ?? targets[0];
   const script = target ? buildScript(target) : [];
@@ -413,6 +419,7 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
   }, []);
 
   const startDemoCall = () => {
+    callModeRef.current = 'demo';
     setCallMode('demo');
     const connectTimer = window.setTimeout(() => {
       setPhase('connected');
@@ -484,15 +491,15 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
       });
       connection.on('disconnect', () => {
         clearTimers();
-        if (!savedRef.current) {
-          savedRef.current = true;
-          saveCallLog();
-        }
+        void saveCallLog();
       });
 
-      const sid = connection.parameters.CallSid || null;
+      const sid = ((connection as unknown as { parameters?: { CallSid?: string; callSid?: string } }).parameters?.CallSid)
+        || ((connection as unknown as { parameters?: { CallSid?: string; callSid?: string } }).parameters?.callSid)
+        || null;
+      callModeRef.current = 'twilio';
+      callSidRef.current = sid;
       setCallMode('twilio');
-      setCallSid(sid);
       setPhase('connected');
       const tick = window.setInterval(() => setSeconds((value) => value + 1), 1000);
       timers.current.push(tick);
@@ -518,36 +525,44 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
   const saveCallLog = async () => {
     if (!target || savedRef.current) return;
     savedRef.current = true;
-    let finalLines = lines;
-    if (callMode === 'twilio' && callSid) {
-      const transcript = await fetchTwilioTranscript(callSid);
-      const known = new Set(finalLines.map((line) => line.id));
-      finalLines = [...finalLines, ...transcript.lines.filter((line) => !known.has(line.id))];
+    try {
+      let finalLines = linesRef.current;
+      const sid = callSidRef.current;
+      if (callModeRef.current === 'twilio' && sid) {
+        const transcript = await fetchTwilioTranscript(sid);
+        const known = new Set(finalLines.map((line) => line.id));
+        finalLines = [...finalLines, ...transcript.lines.filter((line) => !known.has(line.id))];
+      }
+      const now = new Date();
+      onSave({
+        contactName: target.name,
+        organization: target.organization,
+        phone: target.phone,
+        kind: target.kind,
+        date: now.toISOString().slice(0, 10),
+        time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        durationSeconds: Math.max(secondsRef.current, finalLines.length * 7),
+        summary: buildSummary(target, finalLines),
+        actionItems: buildActionItems(target),
+        sentiment: finalLines.length ? 'Positive' : 'Neutral',
+        transcript: finalLines,
+      });
+    } catch {
+      // Still close the dialog even if transcript/save enrichment fails.
+      onClose();
     }
-    const now = new Date();
-    onSave({
-      contactName: target.name,
-      organization: target.organization,
-      phone: target.phone,
-      kind: target.kind,
-      date: now.toISOString().slice(0, 10),
-      time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      durationSeconds: Math.max(seconds, finalLines.length * 7),
-      summary: buildSummary(target, finalLines),
-      actionItems: buildActionItems(target),
-      sentiment: finalLines.length ? 'Positive' : 'Neutral',
-      transcript: finalLines,
-    });
   };
 
   const endCall = async () => {
     clearTimers();
-    if (connectionRef.current) {
-      try { connectionRef.current.disconnect(); } catch { /* ignore */ }
-      connectionRef.current = null;
+    const connection = connectionRef.current;
+    connectionRef.current = null;
+    if (connection) {
+      try { connection.disconnect(); } catch { /* ignore */ }
     }
-    try { deviceRef.current?.destroy(); } catch { /* ignore */ }
+    const device = deviceRef.current;
     deviceRef.current = null;
+    try { device?.destroy(); } catch { /* ignore */ }
     await saveCallLog();
   };
 
