@@ -234,12 +234,23 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     if (!found.rec) { await sleep(4000); found = await findRecording(); }
     const recording = found.rec;
     if (!recording) {
+      const call = await fetchJsonDebug<any>(`${base}/Calls/${callSid}.json`, auth);
+      const recs = await fetchJsonDebug<any>(`${base}/Calls/${callSid}/Recordings.json?PageSize=20`, auth);
+      const children = await fetchJsonDebug<any>(`${base}/Calls.json?ParentCallSid=${encodeURIComponent(callSid)}&PageSize=20`, auth);
+      const accountRecs = await fetchJsonDebug<any>(`${base}/Recordings.json?CallSid=${encodeURIComponent(callSid)}&PageSize=20`, auth);
       return res.status(200).json({
         simulated: false,
         lines: [],
         pending: true,
         reason: 'recording-not-ready',
         detail: `source=${found.source};parentStatus=${found.parentStatus || 'unknown'};childCount=${found.childCount ?? 'unknown'}`,
+        debug: {
+          hasGeminiKey: Boolean(geminiKey),
+          call: { status: call.status, callStatus: call.data?.status },
+          recordings: { status: recs.status, count: recs.data?.recordings?.length ?? null, first: recs.data?.recordings?.[0]?.sid || null },
+          children: { status: children.status, count: children.data?.calls?.length ?? null },
+          accountRecordings: { status: accountRecs.status, count: accountRecs.data?.recordings?.length ?? null, first: accountRecs.data?.recordings?.[0]?.sid || null },
+        },
       });
     }
 
