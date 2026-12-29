@@ -192,66 +192,88 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       });
     }
     const findRecording = async () => {
-      const direct = await fetchJson<{ recordings?: Array<{ sid: string; status?: string; duration?: string }> }>(
+      const dbg: Record<string, unknown> = {};
+      const directR = await fetchJsonDebug<{ recordings?: Array<{ sid: string; status?: string; duration?: string }> }>(
         `${base}/Calls/${callSid}/Recordings.json?PageSize=20`
       );
-      let rec = (direct?.recordings || [])[0];
-      if (rec) return { rec, source: 'parent-recordings' as const };
+      dbg.directStatus = directR.status; dbg.directCount = directR.data?.recordings?.length ?? null;
+      let rec = (directR.data?.recordings || [])[0];
+      if (rec) return { rec, source: 'parent-recordings' as const, dbg };
 
-      const parent = await fetchJson<{ subresource_uris?: { recordings?: string }; status?: string }>(
+      const parentR = await fetchJsonDebug<{ subresource_uris?: { recordings?: string }; status?: string }>(
         `${base}/Calls/${callSid}.json`
       );
+      dbg.parentStatusHttp = parentR.status;
+      const parent = parentR.data;
       if (parent?.subresource_uris?.recordings) {
-        const sub = await fetchJson<{ recordings?: Array<{ sid: string; status?: string; duration?: string }> }>(
+        const subR = await fetchJsonDebug<{ recordings?: Array<{ sid: string; status?: string; duration?: string }> }>(
           `https://api.twilio.com${parent.subresource_uris.recordings}?PageSize=20`
         );
-        rec = (sub?.recordings || [])[0];
-        if (rec) return { rec, source: 'parent-subresource' as const };
+        dbg.subStatus = subR.status;
+        rec = (subR.data?.recordings || [])[0];
+        if (rec) return { rec, source: 'parent-subresource' as const, dbg };
       }
 
-      const children = await fetchJson<{ calls?: Array<{ sid: string; status?: string }> }>(
+      const childrenR = await fetchJsonDebug<{ calls?: Array<{ sid: string; status?: string }> }>(
         `${base}/Calls.json?ParentCallSid=${encodeURIComponent(callSid)}&PageSize=20`
       );
+      dbg.childrenStatus = childrenR.status; dbg.childrenCount = childrenR.data?.calls?.length ?? null;
+      const children = childrenR.data;
       for (const child of children?.calls || []) {
-        const childRecs = await fetchJson<{ recordings?: Array<{ sid: string; status?: string; duration?: string }> }>(
+        const childRecsR = await fetchJsonDebug<{ recordings?: Array<{ sid: string; status?: string; duration?: string }> }>(
           `${base}/Calls/${child.sid}/Recordings.json?PageSize=20`
         );
-        rec = (childRecs?.recordings || [])[0];
-        if (rec) return { rec, source: 'child-recordings' as const, childSid: child.sid };
+        rec = (childRecsR.data?.recordings || [])[0];
+        if (rec) return { rec, source: 'child-recordings' as const, childSid: child.sid, dbg };
       }
 
-      const accountRecs = await fetchJson<{ recordings?: Array<{ sid: string; status?: string; duration?: string; call_sid?: string }> }>(
+      const accountRecsR = await fetchJsonDebug<{ recordings?: Array<{ sid: string; status?: string; duration?: string; call_sid?: string }> }>(
         `${base}/Recordings.json?CallSid=${encodeURIComponent(callSid)}&PageSize=20`
       );
-      rec = (accountRecs?.recordings || [])[0];
-      if (rec) return { rec, source: 'account-recordings' as const };
+      dbg.accountRecsStatus = accountRecsR.status; dbg.accountRecsCount = accountRecsR.data?.recordings?.length ?? null;
+      rec = (accountRecsR.data?.recordings || [])[0];
+      if (rec) return { rec, source: 'account-recordings' as const, dbg };
 
-      return { rec: undefined as undefined, source: 'none' as const, parentStatus: parent?.status, childCount: (children?.calls || []).length };
+      return { rec: undefined as undefined, source: 'none' as const, parentStatus: parent?.status, childCount: (children?.calls || []).length, dbg };
     };
 
     let found = await findRecording();
     if (!found.rec) { await sleep(3000); found = await findRecording(); }
     if (!found.rec) { await sleep(4000); found = await findRecording(); }
-    const recording = found.rec;
+    let recording = found.rec as { sid: string; status?: string; duration?: string } | undefined;
     if (!recording) {
+      // Final fallback: direct lookup (also used as diagnostics).
       const call = await fetchJsonDebug<any>(`${base}/Calls/${callSid}.json`, auth);
       const recs = await fetchJsonDebug<any>(`${base}/Calls/${callSid}/Recordings.json?PageSize=20`, auth);
       const children = await fetchJsonDebug<any>(`${base}/Calls.json?ParentCallSid=${encodeURIComponent(callSid)}&PageSize=20`, auth);
       const accountRecs = await fetchJsonDebug<any>(`${base}/Recordings.json?CallSid=${encodeURIComponent(callSid)}&PageSize=20`, auth);
-      return res.status(200).json({
-        simulated: false,
-        lines: [],
-        pending: true,
-        reason: 'recording-not-ready',
-        detail: `source=${found.source};parentStatus=${found.parentStatus || 'unknown'};childCount=${found.childCount ?? 'unknown'}`,
-        debug: {
-          hasGeminiKey: Boolean(geminiKey),
-          call: { status: call.status, callStatus: call.data?.status },
-          recordings: { status: recs.status, count: recs.data?.recordings?.length ?? null, first: recs.data?.recordings?.[0]?.sid || null },
-          children: { status: children.status, count: children.data?.calls?.length ?? null },
-          accountRecordings: { status: accountRecs.status, count: accountRecs.data?.recordings?.length ?? null, first: accountRecs.data?.recordings?.[0]?.sid || null },
-        },
-      });
+
+      recording = recs.data?.recordings?.[0] || accountRecs.data?.recordings?.[0];
+      if (!recording) {
+        for (const child of children.data?.calls || []) {
+          const childRecs = await fetchJsonDebug<any>(`${base}/Calls/${child.sid}/Recordings.json?PageSize=20`, auth);
+          recording = childRecs.data?.recordings?.[0];
+          if (recording) break;
+        }
+      }
+
+      if (!recording) {
+        return res.status(200).json({
+          simulated: false,
+          lines: [],
+          pending: true,
+          reason: 'recording-not-ready',
+          detail: `source=${found.source};parentStatus=${found.parentStatus || 'unknown'};childCount=${found.childCount ?? 'unknown'}`,
+          debug: {
+            hasGeminiKey: Boolean(geminiKey),
+            duringLookup: (found as any).dbg || null,
+            call: { status: call.status, callStatus: call.data?.status },
+            recordings: { status: recs.status, count: recs.data?.recordings?.length ?? null, first: recs.data?.recordings?.[0]?.sid || null },
+            children: { status: children.status, count: children.data?.calls?.length ?? null },
+            accountRecordings: { status: accountRecs.status, count: accountRecs.data?.recordings?.length ?? null, first: accountRecs.data?.recordings?.[0]?.sid || null },
+          },
+        });
+      }
     }
 
     if (!geminiKey) {
