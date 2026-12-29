@@ -165,21 +165,58 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       });
     if (nativeLines.length) return res.status(200).json({ simulated: false, lines: nativeLines, source: 'twilio-native' });
 
-    // Find recording for the call.
-    let recordings = await fetchJson<{ recordings?: Array<{ sid: string; status?: string; duration?: string }> }>(
-      `${base}/Calls/${callSid}/Recordings.json?PageSize=20`
-    );
-    let recording = (recordings?.recordings || [])[0];
-    // Recording may not exist yet; wait briefly and retry.
-    if (!recording) {
-      await sleep(3000);
-      recordings = await fetchJson<{ recordings?: Array<{ sid: string; status?: string; duration?: string }> }>(
+    // Find recording for the call. For <Dial> recordings, the recording may be on the child call leg.
+    const findRecording = async () => {
+      const direct = await fetchJson<{ recordings?: Array<{ sid: string; status?: string; duration?: string }> }>(
         `${base}/Calls/${callSid}/Recordings.json?PageSize=20`
       );
-      recording = (recordings?.recordings || [])[0];
+      let rec = (direct?.recordings || [])[0];
+      if (rec) return rec;
+
+      const parent = await fetchJson<{ subresource_uris?: { recordings?: string; calls?: string } }>(
+        `${base}/Calls/${callSid}.json`
+      );
+      if (parent?.subresource_uris?.recordings) {
+        const sub = await fetchJson<{ recordings?: Array<{ sid: string; status?: string; duration?: string }> }>(
+          `https://api.twilio.com${parent.subresource_uris.recordings}?PageSize=20`
+        );
+        rec = (sub?.recordings || [])[0];
+        if (rec) return rec;
+      }
+
+      const children = await fetchJson<{ calls?: Array<{ sid: string }> }>(
+        `${base}/Calls.json?ParentCallSid=${encodeURIComponent(callSid)}&PageSize=20`
+      );
+      for (const child of children?.calls || []) {
+        const childRecs = await fetchJson<{ recordings?: Array<{ sid: string; status?: string; duration?: string }> }>(
+          `${base}/Calls/${child.sid}/Recordings.json?PageSize=20`
+        );
+        rec = (childRecs?.recordings || [])[0];
+        if (rec) return rec;
+      }
+      return undefined;
+    };
+
+    let recording = await findRecording();
+    if (!recording) {
+      await sleep(3000);
+      recording = await findRecording();
     }
     if (!recording) {
-      return res.status(200).json({ simulated: false, lines: [], pending: true, reason: 'recording-not-ready' });
+      // One more attempt for slow processing.
+      await sleep(4000);
+      recording = await findRecording();
+    }
+    if (!recording) {
+      const debug = req.query?.debug === '1';
+      let debugInfo: any = undefined;
+      if (debug) {
+        const children = await fetchJson<{ calls?: Array<{ sid: string; status?: string; direction?: string }> }>(
+          `${base}/Calls.json?ParentCallSid=${encodeURIComponent(callSid)}&PageSize=20`
+        );
+        debugInfo = { childCalls: children?.calls || [] };
+      }
+      return res.status(200).json({ simulated: false, lines: [], pending: true, reason: 'recording-not-ready', ...(debugInfo ? { debug: debugInfo } : {}) });
     }
 
     if (!openaiKey && !groqKey) {
