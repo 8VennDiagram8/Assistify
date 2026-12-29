@@ -28,6 +28,10 @@ export interface TwilioCallResponse {
 export interface TwilioTranscriptResponse {
   simulated?: boolean;
   lines: TranscriptLine[];
+  pending?: boolean;
+  reason?: string;
+  detail?: string;
+  message?: string;
   error?: string;
 }
 

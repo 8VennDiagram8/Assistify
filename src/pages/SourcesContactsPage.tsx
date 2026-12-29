@@ -527,20 +527,26 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
     savedRef.current = true;
     try {
       let finalLines = linesRef.current;
+      let transcriptNote = '';
       const sid = callSidRef.current;
       if (callModeRef.current === 'twilio' && sid) {
         // Recording/transcription can take a moment after hangup; retry briefly.
-        for (let attempt = 0; attempt < 4; attempt += 1) {
+        for (let attempt = 0; attempt < 6; attempt += 1) {
           const transcript = await fetchTwilioTranscript(sid);
           if (transcript.lines.length) {
             const known = new Set(finalLines.map((line) => line.id));
             finalLines = [...finalLines, ...transcript.lines.filter((line) => !known.has(line.id))];
+            transcriptNote = '';
             break;
           }
-          if (attempt < 3) await new Promise((resolve) => window.setTimeout(resolve, 2500));
+          transcriptNote = transcript.detail || transcript.message || transcript.reason || transcript.error || transcriptNote;
+          if (attempt < 5) await new Promise((resolve) => window.setTimeout(resolve, 3000));
         }
       }
       const now = new Date();
+      const summary = finalLines.length
+        ? buildSummary(target, finalLines)
+        : `Call completed with ${target.name}. No transcript was available${transcriptNote ? ` (${transcriptNote})` : ' (recording may still be processing, or transcription key may be missing)'}.`;
       onSave({
         contactName: target.name,
         organization: target.organization,
@@ -549,7 +555,7 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
         date: now.toISOString().slice(0, 10),
         time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         durationSeconds: Math.max(secondsRef.current, finalLines.length * 7),
-        summary: buildSummary(target, finalLines),
+        summary,
         actionItems: buildActionItems(target),
         sentiment: finalLines.length ? 'Positive' : 'Neutral',
         transcript: finalLines,
