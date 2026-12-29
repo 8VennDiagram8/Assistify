@@ -17,7 +17,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   try {
     const identity = String(req.query.identity || 'assistify-advisor').slice(0, 64);
-    const token = new twilio.jwt.AccessToken(accountSid, authToken, { identity });
+    // Twilio AccessToken expects (accountSid, keySid, secret, options).
+    // API Key SID/Secret are preferred; Account SID/Auth Token also work for signing.
+    const keySid = process.env.TWILIO_API_KEY_SID || accountSid;
+    const signingSecret = process.env.TWILIO_API_KEY_SECRET || authToken;
+    const token = new twilio.jwt.AccessToken(accountSid, keySid, signingSecret, { identity });
     token.addGrant(
       new twilio.jwt.AccessToken.VoiceGrant({
         outgoingApplicationSid: twimlAppSid,
