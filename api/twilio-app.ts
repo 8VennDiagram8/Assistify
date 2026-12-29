@@ -11,7 +11,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const { fromNumber, accountSid, authToken } = getTwilioCredentials();
 
   if (!phone || !fromNumber || !accountSid || !authToken) {
-    return res.status(400).type('text/xml').send('<Response><Say>Unable to place the call.</Say></Response>');
+    return res.status(400).type('text/xml').send('<Response><Hangup/></Response>');
   }
 
   const callback = `${getBaseUrl(req)}/api/twilio-transcription`;
