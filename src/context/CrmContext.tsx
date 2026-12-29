@@ -67,17 +67,24 @@ interface CrmContextValue {
   setGlobalSearch: (q: string) => void;
   leads: LeadSeeker[];
   addLead: (lead: Omit<LeadSeeker, 'id' | 'createdAt'>) => void;
+  updateLead: (id: string, patch: Partial<Omit<LeadSeeker, 'id' | 'createdAt'>>) => void;
   updateLeadStage: (id: string, stage: LeadStage) => void;
+  removeLead: (id: string) => void;
   requests: CareRequest[];
   addRequest: (request: Omit<CareRequest, 'id' | 'status' | 'createdAt'>) => void;
+  updateRequest: (id: string, patch: Partial<Omit<CareRequest, 'id' | 'status' | 'createdAt'>>) => void;
   updateRequestStatus: (id: string, status: RequestStatus) => void;
   convertRequestToLead: (id: string) => void;
+  removeRequest: (id: string) => void;
   quotes: Quote[];
   addQuote: (quote: Omit<Quote, 'id' | 'createdAt'>) => void;
+  updateQuote: (id: string, patch: Partial<Omit<Quote, 'id' | 'createdAt'>>) => void;
   updateQuoteStatus: (id: string, status: QuoteStatus) => void;
   removeQuote: (id: string) => void;
   sources: SourceContact[];
   addSource: (source: Omit<SourceContact, 'id' | 'lastTouch'>) => void;
+  updateSource: (id: string, patch: Partial<Omit<SourceContact, 'id' | 'lastTouch'>>) => void;
+  removeSource: (id: string) => void;
   callLogs: CallLog[];
   addCallLog: (log: Omit<CallLog, 'id'>) => string;
   removeCallLog: (id: string) => void;
@@ -104,6 +111,7 @@ interface CrmContextValue {
   launchCampaign: (id: string) => void;
   schedules: ScheduleEvent[];
   addSchedule: (event: Omit<ScheduleEvent, 'id'>) => void;
+  updateSchedule: (id: string, patch: Partial<Omit<ScheduleEvent, 'id'>>) => void;
   updateScheduleStatus: (id: string, status: ScheduleEvent['status']) => void;
   removeSchedule: (id: string) => void;
   budgets: BudgetLine[];
@@ -492,9 +500,20 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     notify(`Added ${newLead.seniorName} to Leads & Seekers`);
   };
 
+  const updateLead = (id: string, patch: Partial<Omit<LeadSeeker, 'id' | 'createdAt'>>) => {
+    setLeads((prev) => prev.map((lead) => (lead.id === id ? { ...lead, ...patch } : lead)));
+    addAuditLog('Updated care seeker', patch.seniorName ?? id);
+    notify('Care seeker updated', 'info');
+  };
+
   const updateLeadStage = (id: string, stage: LeadStage) => {
     setLeads((prev) => prev.map((l) => (l.id === id ? { ...l, stage } : l)));
     notify(`Updated seeker stage to ${stage}`, 'info');
+  };
+
+  const removeLead = (id: string) => {
+    setLeads((prev) => prev.filter((lead) => lead.id !== id));
+    notify('Care seeker removed', 'info');
   };
 
   const addRequest = (request: Omit<CareRequest, 'id' | 'status' | 'createdAt'>) => {
@@ -509,9 +528,22 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     notify(`New care request logged for ${newRequest.seniorName}`);
   };
 
+  const updateRequest = (
+    id: string,
+    patch: Partial<Omit<CareRequest, 'id' | 'status' | 'createdAt'>>
+  ) => {
+    setRequests((prev) => prev.map((req) => (req.id === id ? { ...req, ...patch } : req)));
+    notify('Care request updated', 'info');
+  };
+
   const updateRequestStatus = (id: string, status: RequestStatus) => {
     setRequests((prev) => prev.map((r) => (r.id === id ? { ...r, status } : r)));
     notify(`Request marked ${status}`, 'info');
+  };
+
+  const removeRequest = (id: string) => {
+    setRequests((prev) => prev.filter((req) => req.id !== id));
+    notify('Care request removed', 'info');
   };
 
   const convertRequestToLead = (id: string) => {
@@ -548,6 +580,11 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     notify(`Quote created for ${newQuote.seniorName}`);
   };
 
+  const updateQuote = (id: string, patch: Partial<Omit<Quote, 'id' | 'createdAt'>>) => {
+    setQuotes((prev) => prev.map((quote) => (quote.id === id ? { ...quote, ...patch } : quote)));
+    notify('Quote updated', 'info');
+  };
+
   const updateQuoteStatus = (id: string, status: QuoteStatus) => {
     setQuotes((prev) => prev.map((q) => (q.id === id ? { ...q, status } : q)));
     notify(`Quote marked ${status}`, 'info');
@@ -579,6 +616,20 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setSources((prev) => [newSource, ...prev]);
     notify(`Added referral partner ${newSource.organization}`);
+  };
+
+  const updateSource = (
+    id: string,
+    patch: Partial<Omit<SourceContact, 'id' | 'lastTouch'>>
+  ) => {
+    setSources((prev) => prev.map((source) => (source.id === id ? { ...source, ...patch } : source)));
+    addAuditLog('Updated referral partner', patch.organization ?? id);
+    notify('Contact updated', 'info');
+  };
+
+  const removeSource = (id: string) => {
+    setSources((prev) => prev.filter((source) => source.id !== id));
+    notify('Contact removed', 'info');
   };
 
   const addTask = (task: Omit<CrmTask, 'id'>) => {
@@ -732,6 +783,11 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setSchedules((prev) => [{ ...event, id: `sch-${Date.now()}` }, ...prev]);
     addAuditLog('Scheduled appointment', event.title);
     notify(`Scheduled: ${event.title}`);
+  };
+
+  const updateSchedule = (id: string, patch: Partial<Omit<ScheduleEvent, 'id'>>) => {
+    setSchedules((prev) => prev.map((event) => (event.id === id ? { ...event, ...patch } : event)));
+    notify('Appointment updated', 'info');
   };
 
   const updateScheduleStatus = (id: string, status: ScheduleEvent['status']) => {
@@ -899,17 +955,24 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setGlobalSearch,
         leads,
         addLead,
+        updateLead,
         updateLeadStage,
+        removeLead,
         requests,
         addRequest,
+        updateRequest,
         updateRequestStatus,
         convertRequestToLead,
+        removeRequest,
         quotes,
         addQuote,
+        updateQuote,
         updateQuoteStatus,
         removeQuote,
         sources,
         addSource,
+        updateSource,
+        removeSource,
         callLogs,
         addCallLog,
         removeCallLog,
@@ -936,6 +999,7 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         launchCampaign,
         schedules,
         addSchedule,
+        updateSchedule,
         updateScheduleStatus,
         removeSchedule,
         budgets,

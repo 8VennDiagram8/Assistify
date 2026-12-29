@@ -10,6 +10,8 @@ import {
   Mail,
   MapPin,
   Mic,
+  Pencil,
+  Trash2,
   MicOff,
   Phone,
   PhoneCall,
@@ -17,7 +19,6 @@ import {
   Plus,
   Sparkles,
   Tag,
-  Trash2,
   User,
   Users,
   UserCheck,
@@ -26,9 +27,10 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
+import { PhoneInput } from '../components/PhoneInput';
 import { useCrm } from '../context/CrmContext';
 import { fetchTwilioTranscript, startTwilioCall } from '../lib/twilio';
-import type { CallLog, CareLevel, SourceContact, TranscriptLine, UrgencyLevel } from '../types/crm';
+import type { CallLog, CareLevel, LeadSeeker, SourceContact, TranscriptLine, UrgencyLevel } from '../types/crm';
 
 type DirectoryFormType = 'care-seeker' | 'contact' | 'provider';
 
@@ -164,6 +166,7 @@ const fieldClass = (hasError?: boolean) =>
 
 interface DirectoryAddDialogProps {
   type: DirectoryFormType;
+  isEdit?: boolean;
   values: DirectoryFormValues;
   errors: Record<string, string>;
   onChange: (patch: Partial<DirectoryFormValues>) => void;
@@ -171,7 +174,7 @@ interface DirectoryAddDialogProps {
   onClose: () => void;
 }
 
-const DirectoryAddDialog: React.FC<DirectoryAddDialogProps> = ({ type, values, errors, onChange, onSubmit, onClose }) => {
+const DirectoryAddDialog: React.FC<DirectoryAddDialogProps> = ({ type, isEdit, values, errors, onChange, onSubmit, onClose }) => {
   const meta = DIRECTORY_FORM_META[type];
   const HeaderIcon = meta.icon;
   const isSeeker = type === 'care-seeker';
@@ -288,10 +291,7 @@ const DirectoryAddDialog: React.FC<DirectoryAddDialogProps> = ({ type, values, e
                 </div>
               </Field>
               <Field label="Phone" htmlFor="directory-phone">
-                <div className="relative">
-                  <InputIcon icon={Phone} />
-                  <input id="directory-phone" type="tel" value={values.phone} onChange={(e) => onChange({ phone: e.target.value })} placeholder="(415) 555-0100" className={fieldClass()} />
-                </div>
+                <PhoneInput id="directory-phone" value={values.phone} onChange={(phone) => onChange({ phone })} />
               </Field>
               <Field label="City" htmlFor="directory-city" required error={errors.city}>
                 <div className="relative">
@@ -310,7 +310,7 @@ const DirectoryAddDialog: React.FC<DirectoryAddDialogProps> = ({ type, values, e
               Cancel
             </button>
             <button type="submit" className="inline-flex items-center gap-1.5 rounded-xl bg-[#2F4F3E] px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#253F31] focus:outline-none focus:ring-2 focus:ring-[#2F4F3E]/30">
-              <Plus className="h-3.5 w-3.5" /> {meta.saveLabel}
+              <Plus className="h-3.5 w-3.5" /> {isEdit ? 'Save changes' : meta.saveLabel}
             </button>
           </div>
         </div>
@@ -655,10 +655,14 @@ const StatCard: React.FC<{ icon: LucideIcon; label: string; value: string; capti
 );
 
 export const SourcesContactsPage: React.FC = () => {
-  const { leads, sources, callLogs, addLead, addSource, addCallLog, removeCallLog, globalSearch } = useCrm();
-  const [formType, setFormType] = useState<DirectoryFormType | null>(null);
+  const {
+    leads, sources, callLogs, addLead, updateLead, removeLead,
+    addSource, updateSource, removeSource, addCallLog, removeCallLog, globalSearch,
+  } = useCrm();
+  const [formState, setFormState] = useState<{ type: DirectoryFormType; id?: string } | null>(null);
   const [values, setValues] = useState<DirectoryFormValues>(EMPTY_DIRECTORY_FORM);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [confirmDelete, setConfirmDelete] = useState<{ kind: 'lead' | 'source'; id: string; name: string } | null>(null);
   const [callDialog, setCallDialog] = useState<{ initialTargetId?: string } | null>(null);
   const [expandedLog, setExpandedLog] = useState<string | null>(null);
 
@@ -678,21 +682,56 @@ export const SourcesContactsPage: React.FC = () => {
   const rowClass = 'flex items-center justify-between gap-3 border-b border-[#EEF2EE] py-3 last:border-0 dark:border-[#283D32]';
 
   const closeForm = () => {
-    setFormType(null);
+    setFormState(null);
     setErrors({});
   };
 
   const openForm = (type: DirectoryFormType) => {
     setValues(EMPTY_DIRECTORY_FORM);
     setErrors({});
-    setFormType(type);
+    setFormState({ type });
+  };
+
+  const openEditLead = (lead: LeadSeeker) => {
+    setValues({
+      name: lead.seniorName,
+      secondaryName: lead.familyContact,
+      email: lead.email,
+      phone: lead.phone,
+      city: lead.city,
+      category: EMPTY_DIRECTORY_FORM.category,
+      careLevel: lead.careLevel,
+      urgency: lead.urgency,
+      relationship: lead.relationship,
+      relationshipTier: EMPTY_DIRECTORY_FORM.relationshipTier,
+    });
+    setErrors({});
+    setFormState({ type: 'care-seeker', id: lead.id });
+  };
+
+  const openEditSource = (source: SourceContact) => {
+    setValues({
+      name: source.organization,
+      secondaryName: source.contactName,
+      email: source.email,
+      phone: source.phone,
+      city: source.city,
+      category: source.category,
+      careLevel: EMPTY_DIRECTORY_FORM.careLevel,
+      urgency: EMPTY_DIRECTORY_FORM.urgency,
+      relationship: EMPTY_DIRECTORY_FORM.relationship,
+      relationshipTier: source.relationshipTier,
+    });
+    setErrors({});
+    setFormState({ type: 'contact', id: source.id });
   };
 
   useEffect(() => {
-    if (!formType && !callDialog) return;
+    if (!formState && !callDialog && !confirmDelete) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      if (callDialog) setCallDialog(null);
+      if (confirmDelete) setConfirmDelete(null);
+      else if (callDialog) setCallDialog(null);
       else closeForm();
     };
     document.addEventListener('keydown', handleKeyDown);
@@ -702,7 +741,7 @@ export const SourcesContactsPage: React.FC = () => {
       document.removeEventListener('keydown', handleKeyDown);
       document.body.style.overflow = previousOverflow;
     };
-  }, [formType, callDialog]);
+  }, [formState, callDialog, confirmDelete]);
 
   const updateValues = (patch: Partial<DirectoryFormValues>) => {
     setValues((current) => ({ ...current, ...patch }));
@@ -715,7 +754,7 @@ export const SourcesContactsPage: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formType) return;
+    if (!formState) return;
     const nextErrors: Record<string, string> = {};
     if (!values.name.trim()) nextErrors.name = 'This field is required.';
     if (!values.secondaryName.trim()) nextErrors.secondaryName = 'This field is required.';
@@ -724,36 +763,57 @@ export const SourcesContactsPage: React.FC = () => {
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length) return;
 
-    if (formType === 'care-seeker') {
-      addLead({
+    if (formState.type === 'care-seeker') {
+      const payload = {
         seniorName: values.name.trim(),
         familyContact: values.secondaryName.trim(),
         relationship: values.relationship,
         email: values.email.trim() || 'family@example.com',
-        phone: values.phone.trim() || '(415) 555-0188',
+        phone: values.phone.trim() || '+14155550188',
         careLevel: values.careLevel,
-        stage: 'New Inquiry',
-        monthlyBudget: 5000,
         urgency: values.urgency,
-        sourceName: 'Direct / Web Intake',
-        assignedTo: 'Maya Lin',
         city: values.city.trim(),
-        notes: 'Added via Sources & Contacts.',
-      });
+      };
+      if (formState.id) {
+        updateLead(formState.id, payload);
+      } else {
+        addLead({
+          ...payload,
+          stage: 'New Inquiry',
+          monthlyBudget: 5000,
+          sourceName: 'Direct / Web Intake',
+          assignedTo: 'Maya Lin',
+          notes: 'Added via Sources & Contacts.',
+        });
+      }
     } else {
-      addSource({
+      const payload = {
         organization: values.name.trim(),
         contactName: values.secondaryName.trim(),
         category: values.category,
         email: values.email.trim() || 'contact@example.org',
-        phone: values.phone.trim() || '(415) 555-0100',
+        phone: values.phone.trim() || '+14155550100',
         city: values.city.trim(),
-        referralsYtd: 0,
         relationshipTier: values.relationshipTier,
-        notes: `Added as ${formType}.`,
-      });
+      };
+      if (formState.id) {
+        updateSource(formState.id, payload);
+      } else {
+        addSource({
+          ...payload,
+          referralsYtd: 0,
+          notes: `Added as ${formState.type}.`,
+        });
+      }
     }
     closeForm();
+  };
+
+  const handleDelete = () => {
+    if (!confirmDelete) return;
+    if (confirmDelete.kind === 'lead') removeLead(confirmDelete.id);
+    else removeSource(confirmDelete.id);
+    setConfirmDelete(null);
   };
 
   const handleCallSaved = (log: Omit<CallLog, 'id'>) => {
@@ -767,7 +827,25 @@ export const SourcesContactsPage: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      {formType && <DirectoryAddDialog type={formType} values={values} errors={errors} onChange={updateValues} onSubmit={handleSubmit} onClose={closeForm} />}
+      {formState && <DirectoryAddDialog type={formState.type} isEdit={Boolean(formState.id)} values={values} errors={errors} onChange={updateValues} onSubmit={handleSubmit} onClose={closeForm} />}
+      {confirmDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#14231B]/70 p-4 backdrop-blur-sm" onMouseDown={(e) => { if (e.target === e.currentTarget) setConfirmDelete(null); }}>
+          <div role="dialog" aria-modal="true" className="w-full max-w-md rounded-2xl border border-[#DCE3DC] bg-white p-6 shadow-2xl dark:border-[#283D32] dark:bg-[#18261F]">
+            <div className="flex items-start gap-3">
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-300"><Trash2 className="h-5 w-5" /></span>
+              <div>
+                <h3 className="font-display text-base font-bold text-[#1D2D24] dark:text-white">Delete this record?</h3>
+                <p className="mt-1 text-xs leading-relaxed text-[#5E7366] dark:text-[#9BB7A6]"><strong>{confirmDelete.name}</strong> will be removed from the directory. This cannot be undone.</p>
+              </div>
+              <button type="button" onClick={() => setConfirmDelete(null)} aria-label="Close" className="ml-auto rounded-lg p-1 text-[#9AAEA1] hover:bg-[#F4F6F4] dark:hover:bg-[#21342A]"><X className="h-4 w-4" /></button>
+            </div>
+            <div className="mt-6 flex justify-end gap-2">
+              <button type="button" onClick={() => setConfirmDelete(null)} className="rounded-xl border border-[#DCE3DC] px-4 py-2.5 text-xs font-semibold text-[#4D6256] dark:border-[#283D32] dark:text-[#B4C7BC]">Cancel</button>
+              <button type="button" onClick={handleDelete} className="rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-rose-700">Delete</button>
+            </div>
+          </div>
+        </div>
+      )}
       {callDialog && <CallDialog targets={targets} initialTargetId={callDialog.initialTargetId} onClose={() => setCallDialog(null)} onSave={handleCallSaved} />}
 
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -808,6 +886,8 @@ export const SourcesContactsPage: React.FC = () => {
                 <div className="flex shrink-0 items-center gap-2">
                   <span className="rounded-full bg-[#E9EFEA] px-2 py-1 text-[10px] font-semibold text-[#2F4F3E] dark:bg-[#21342A] dark:text-[#C8DBD0]">{lead.stage}</span>
                   <button type="button" onClick={() => setCallDialog({ initialTargetId: lead.id })} title={`Call ${lead.familyContact}`} className="rounded-lg border border-[#DCE3DC] p-1.5 text-[#2F4F3E] transition hover:bg-[#E9EFEA] dark:border-[#283D32] dark:text-[#9BB7A6] dark:hover:bg-[#21342A]"><Phone className="h-3.5 w-3.5" /></button>
+                  <button type="button" onClick={() => openEditLead(lead)} title={`Edit ${lead.seniorName}`} className="rounded-lg border border-[#DCE3DC] p-1.5 text-[#5E7366] transition hover:bg-[#E9EFEA] dark:border-[#283D32] dark:text-[#9BB7A6] dark:hover:bg-[#21342A]"><Pencil className="h-3.5 w-3.5" /></button>
+                  <button type="button" onClick={() => setConfirmDelete({ kind: 'lead', id: lead.id, name: lead.seniorName })} title={`Delete ${lead.seniorName}`} className="rounded-lg border border-[#DCE3DC] p-1.5 text-[#9AAEA1] transition hover:bg-rose-50 hover:text-rose-600 dark:border-[#283D32]"><Trash2 className="h-3.5 w-3.5" /></button>
                 </div>
               </div>
             ))}
@@ -826,6 +906,8 @@ export const SourcesContactsPage: React.FC = () => {
                 <div className="flex shrink-0 items-center gap-2">
                   <a href={`tel:${contact.phone}`} className="text-xs font-semibold text-[#2F4F3E] dark:text-[#C8DBD0]">{contact.phone}</a>
                   <button type="button" onClick={() => setCallDialog({ initialTargetId: visibleSources[index]?.id })} title={`Call ${contact.name}`} className="rounded-lg bg-[#E9EFEA] p-1.5 text-[#2F4F3E] transition hover:bg-[#DCE3DC] dark:bg-[#21342A] dark:text-[#9BB7A6]"><Phone className="h-3.5 w-3.5" /></button>
+                  <button type="button" onClick={() => visibleSources[index] && openEditSource(visibleSources[index])} title={`Edit ${contact.name}`} className="rounded-lg border border-[#DCE3DC] p-1.5 text-[#5E7366] transition hover:bg-[#E9EFEA] dark:border-[#283D32] dark:text-[#9BB7A6] dark:hover:bg-[#21342A]"><Pencil className="h-3.5 w-3.5" /></button>
+                  <button type="button" onClick={() => visibleSources[index] && setConfirmDelete({ kind: 'source', id: visibleSources[index].id, name: contact.name })} title={`Delete ${contact.name}`} className="rounded-lg border border-[#DCE3DC] p-1.5 text-[#9AAEA1] transition hover:bg-rose-50 hover:text-rose-600 dark:border-[#283D32]"><Trash2 className="h-3.5 w-3.5" /></button>
                 </div>
               </div>
             ))}
@@ -844,6 +926,8 @@ export const SourcesContactsPage: React.FC = () => {
                 <div className="flex shrink-0 items-center gap-2">
                   <span className="text-xs font-semibold text-[#2F4F3E] dark:text-[#C8DBD0]">{source.referralsYtd} referrals</span>
                   <button type="button" onClick={() => setCallDialog({ initialTargetId: source.id })} title={`Call ${source.contactName}`} className="rounded-lg bg-[#E9EFEA] p-1.5 text-[#2F4F3E] transition hover:bg-[#DCE3DC] dark:bg-[#21342A] dark:text-[#9BB7A6]"><Phone className="h-3.5 w-3.5" /></button>
+                  <button type="button" onClick={() => openEditSource(source)} title={`Edit ${source.organization}`} className="rounded-lg border border-[#DCE3DC] p-1.5 text-[#5E7366] transition hover:bg-[#E9EFEA] dark:border-[#283D32] dark:text-[#9BB7A6] dark:hover:bg-[#21342A]"><Pencil className="h-3.5 w-3.5" /></button>
+                  <button type="button" onClick={() => setConfirmDelete({ kind: 'source', id: source.id, name: source.organization })} title={`Delete ${source.organization}`} className="rounded-lg border border-[#DCE3DC] p-1.5 text-[#9AAEA1] transition hover:bg-rose-50 hover:text-rose-600 dark:border-[#283D32]"><Trash2 className="h-3.5 w-3.5" /></button>
                 </div>
               </div>
             ))}

@@ -18,7 +18,7 @@ import {
   Mail,
   MapPin,
   MessageSquare,
-  Phone,
+  Pencil,
   Plus,
   Search,
   Send,
@@ -32,19 +32,23 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
+import { PhoneInput } from '../components/PhoneInput';
 import { useCrm } from '../context/CrmContext';
 import { sendEmailViaResend } from '../lib/supabase';
 import type {
   CareLevel,
+  CareRequest,
   LeadSeeker,
   LeadStage,
+  Quote,
   QuoteStatus,
   RequestStatus,
   UrgencyLevel,
 } from '../types/crm';
 
 type LeadTab = 'pipeline' | 'requests' | 'quotes';
-type DialogType = 'seeker' | 'request' | 'quote' | null;
+type DialogKind = 'seeker' | 'request' | 'quote';
+type DialogState = { type: DialogKind; id?: string } | null;
 
 interface LeadsFormState {
   seniorName: string;
@@ -259,13 +263,18 @@ export const LeadsSeekersPage: React.FC = () => {
   const {
     leads,
     addLead,
+    updateLead,
     updateLeadStage,
+    removeLead,
     requests,
     addRequest,
+    updateRequest,
     updateRequestStatus,
     convertRequestToLead,
+    removeRequest,
     quotes,
     addQuote,
+    updateQuote,
     updateQuoteStatus,
     removeQuote,
     globalSearch,
@@ -274,7 +283,8 @@ export const LeadsSeekersPage: React.FC = () => {
 
   const [tab, setTab] = useState<LeadTab>('pipeline');
   const [view, setView] = useState<'board' | 'table'>('board');
-  const [dialog, setDialog] = useState<DialogType>(null);
+  const [dialog, setDialog] = useState<DialogState>(null);
+  const [confirmDelete, setConfirmDelete] = useState<{ kind: 'lead' | 'request' | 'quote'; id: string; name: string } | null>(null);
   const [stageFilter, setStageFilter] = useState<'All' | LeadStage>('All');
   const [requestFilter, setRequestFilter] = useState<'All' | RequestStatus>('All');
   const [quoteFilter, setQuoteFilter] = useState<'All' | QuoteStatus>('All');
@@ -312,33 +322,54 @@ export const LeadsSeekersPage: React.FC = () => {
     setErrors({});
   };
 
-  const openDialog = (type: Exclude<DialogType, null>, lead?: LeadSeeker) => {
+  const openDialog = (type: DialogKind, prefill?: Partial<LeadsFormState>, id?: string) => {
     const validUntil = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-    setForm({
-      ...EMPTY_FORM,
-      validUntil,
-      ...(lead
-        ? {
-            seniorName: lead.seniorName,
-            familyContact: lead.familyContact,
-            email: lead.email,
-            phone: lead.phone,
-            city: lead.city,
-            careLevel: lead.careLevel,
-            urgency: lead.urgency,
-            budget: String(lead.monthlyBudget),
-            monthlyRate: String(lead.monthlyBudget),
-          }
-        : {}),
-    });
+    setForm({ ...EMPTY_FORM, validUntil, ...prefill });
     setErrors({});
-    setDialog(type);
+    setDialog({ type, id });
   };
 
+  const openEditLead = (lead: LeadSeeker) =>
+    openDialog('seeker', {
+      seniorName: lead.seniorName,
+      familyContact: lead.familyContact,
+      relationship: lead.relationship,
+      email: lead.email,
+      phone: lead.phone,
+      city: lead.city,
+      careLevel: lead.careLevel,
+      urgency: lead.urgency,
+      budget: String(lead.monthlyBudget),
+    }, lead.id);
+
+  const openEditRequest = (request: CareRequest) =>
+    openDialog('request', {
+      seniorName: request.seniorName,
+      familyContact: request.familyContact,
+      email: request.email,
+      phone: request.phone,
+      careLevel: request.careLevel,
+      urgency: request.urgency,
+      notes: request.notes,
+    }, request.id);
+
+  const openEditQuote = (quote: Quote) =>
+    openDialog('quote', {
+      seniorName: quote.seniorName,
+      careLevel: quote.careLevel,
+      monthlyRate: String(quote.monthlyRate),
+      setupFee: String(quote.setupFee),
+      termMonths: String(quote.termMonths),
+      validUntil: quote.validUntil,
+      notes: quote.notes,
+    }, quote.id);
+
   useEffect(() => {
-    if (!dialog) return;
+    if (!dialog && !confirmDelete) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeDialog();
+      if (event.key !== 'Escape') return;
+      if (confirmDelete) setConfirmDelete(null);
+      else closeDialog();
     };
     document.addEventListener('keydown', handleKeyDown);
     const previousOverflow = document.body.style.overflow;
@@ -347,7 +378,7 @@ export const LeadsSeekersPage: React.FC = () => {
       document.removeEventListener('keydown', handleKeyDown);
       document.body.style.overflow = previousOverflow;
     };
-  }, [dialog]);
+  }, [dialog, confirmDelete]);
 
   const patchForm = (patch: Partial<LeadsFormState>) => {
     setForm((current) => ({ ...current, ...patch }));
@@ -363,12 +394,12 @@ export const LeadsSeekersPage: React.FC = () => {
     if (!dialog) return;
     const nextErrors: Record<string, string> = {};
     if (!form.seniorName.trim()) {
-      nextErrors.seniorName = dialog === 'quote' ? 'Choose or enter a care seeker.' : 'This field is required.';
+      nextErrors.seniorName = dialog?.type === 'quote' ? 'Choose or enter a care seeker.' : 'This field is required.';
     }
-    if (dialog !== 'quote' && !form.familyContact.trim()) {
+    if (dialog.type !== 'quote' && !form.familyContact.trim()) {
       nextErrors.familyContact = 'This field is required.';
     }
-    if (dialog === 'quote' && (!Number(form.monthlyRate) || Number(form.monthlyRate) <= 0)) {
+    if (dialog?.type === 'quote' && (!Number(form.monthlyRate) || Number(form.monthlyRate) <= 0)) {
       nextErrors.monthlyRate = 'Enter a valid monthly rate.';
     }
     if (form.email.trim() && !EMAIL_PATTERN.test(form.email.trim())) {
@@ -377,48 +408,66 @@ export const LeadsSeekersPage: React.FC = () => {
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length) return;
 
-    if (dialog === 'seeker') {
-      addLead({
+    if (dialog.type === 'seeker') {
+      const payload = {
         seniorName: form.seniorName.trim(),
         familyContact: form.familyContact.trim(),
         relationship: form.relationship,
         email: form.email.trim() || 'family@example.com',
-        phone: form.phone.trim() || '(415) 555-0188',
+        phone: form.phone.trim() || '+14155550188',
         careLevel: form.careLevel,
-        stage: 'New Inquiry',
         monthlyBudget: Number(form.budget) || 5500,
         urgency: form.urgency,
-        sourceName: 'Direct / Web Intake',
-        assignedTo: 'Maya Lin',
         city: form.city.trim() || 'Oakridge',
-        notes: form.notes.trim() || 'Intake logged via Leads & Seekers.',
-      });
+      };
+      if (dialog.id) {
+        updateLead(dialog.id, { ...payload, notes: form.notes.trim() || 'Intake logged via Leads & Seekers.' });
+      } else {
+        addLead({
+          ...payload,
+          stage: 'New Inquiry',
+          sourceName: 'Direct / Web Intake',
+          assignedTo: 'Maya Lin',
+          notes: form.notes.trim() || 'Intake logged via Leads & Seekers.',
+        });
+      }
       setTab('pipeline');
-    } else if (dialog === 'request') {
-      addRequest({
+    } else if (dialog.type === 'request') {
+      const payload = {
         seniorName: form.seniorName.trim(),
         familyContact: form.familyContact.trim(),
         email: form.email.trim() || 'family@example.com',
-        phone: form.phone.trim() || '(415) 555-0188',
+        phone: form.phone.trim() || '+14155550188',
         careLevel: form.careLevel,
         urgency: form.urgency,
         notes: form.notes.trim() || 'New care request.',
-      });
+      };
+      if (dialog.id) updateRequest(dialog.id, payload);
+      else addRequest(payload);
       setTab('requests');
     } else {
-      addQuote({
+      const payload = {
         seniorName: form.seniorName.trim(),
         careLevel: form.careLevel,
         monthlyRate: Number(form.monthlyRate) || 0,
         setupFee: Number(form.setupFee) || 0,
         termMonths: Number(form.termMonths) || 12,
-        status: 'Draft',
         validUntil: form.validUntil || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
         notes: form.notes.trim() || 'Care services proposal.',
-      });
+      };
+      if (dialog.id) updateQuote(dialog.id, payload);
+      else addQuote({ ...payload, status: 'Draft' });
       setTab('quotes');
     }
     closeDialog();
+  };
+
+  const handleConfirmDelete = () => {
+    if (!confirmDelete) return;
+    if (confirmDelete.kind === 'lead') removeLead(confirmDelete.id);
+    else if (confirmDelete.kind === 'request') removeRequest(confirmDelete.id);
+    else removeQuote(confirmDelete.id);
+    setConfirmDelete(null);
   };
 
   const advanceStage = (lead: LeadSeeker) => {
@@ -445,6 +494,24 @@ export const LeadsSeekersPage: React.FC = () => {
 
   return (
     <div className="space-y-5">
+      {confirmDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#14231B]/70 p-4 backdrop-blur-sm" onMouseDown={(e) => { if (e.target === e.currentTarget) setConfirmDelete(null); }}>
+          <div role="dialog" aria-modal="true" className="w-full max-w-md rounded-2xl border border-[#DCE3DC] bg-white p-6 shadow-2xl dark:border-[#283D32] dark:bg-[#18261F]">
+            <div className="flex items-start gap-3">
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-300"><Trash2 className="h-5 w-5" /></span>
+              <div>
+                <h3 className="font-display text-base font-bold text-[#1D2D24] dark:text-white">Delete this record?</h3>
+                <p className="mt-1 text-xs leading-relaxed text-[#5E7366] dark:text-[#9BB7A6]"><strong>{confirmDelete.name}</strong> will be removed. This cannot be undone.</p>
+              </div>
+              <button type="button" onClick={() => setConfirmDelete(null)} aria-label="Close" className="ml-auto rounded-lg p-1 text-[#9AAEA1] hover:bg-[#F4F6F4] dark:hover:bg-[#21342A]"><X className="h-4 w-4" /></button>
+            </div>
+            <div className="mt-6 flex justify-end gap-2">
+              <button type="button" onClick={() => setConfirmDelete(null)} className="rounded-xl border border-[#DCE3DC] px-4 py-2.5 text-xs font-semibold text-[#4D6256] dark:border-[#283D32] dark:text-[#B4C7BC]">Cancel</button>
+              <button type="button" onClick={handleConfirmDelete} className="rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-rose-700">Delete</button>
+            </div>
+          </div>
+        </div>
+      )}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="flex items-start gap-3">
           <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-[#2F4F3E] text-white shadow-sm">
@@ -572,11 +639,17 @@ export const LeadsSeekersPage: React.FC = () => {
                                 <button type="button" onClick={() => advanceStage(lead)} disabled={stage === 'Closed'} title="Move to next stage" className="rounded-lg p-1 text-[#5A7D6A] transition hover:bg-[#E9EFEA] disabled:opacity-30 dark:text-[#9BB7A6] dark:hover:bg-[#21342A]">
                                   <ArrowRight className="h-3.5 w-3.5" />
                                 </button>
-                                <button type="button" onClick={() => openDialog('quote', lead)} title="Create quote" className="rounded-lg p-1 text-[#5A7D6A] transition hover:bg-[#E9EFEA] dark:text-[#9BB7A6] dark:hover:bg-[#21342A]">
+                                <button type="button" onClick={() => openDialog('quote', { seniorName: lead.seniorName, careLevel: lead.careLevel, monthlyRate: String(lead.monthlyBudget) })} title="Create quote" className="rounded-lg p-1 text-[#5A7D6A] transition hover:bg-[#E9EFEA] dark:text-[#9BB7A6] dark:hover:bg-[#21342A]">
                                   <BadgeDollarSign className="h-3.5 w-3.5" />
                                 </button>
                                 <button type="button" onClick={() => handleSendPacket(lead)} title="Send packet" className="rounded-lg p-1 text-[#5A7D6A] transition hover:bg-[#E9EFEA] dark:text-[#9BB7A6] dark:hover:bg-[#21342A]">
                                   <Send className="h-3.5 w-3.5" />
+                                </button>
+                                <button type="button" onClick={() => openEditLead(lead)} title={`Edit ${lead.seniorName}`} className="rounded-lg p-1 text-[#5A7D6A] transition hover:bg-[#E9EFEA] dark:text-[#9BB7A6] dark:hover:bg-[#21342A]">
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                                <button type="button" onClick={() => setConfirmDelete({ kind: 'lead', id: lead.id, name: lead.seniorName })} title={`Delete ${lead.seniorName}`} className="rounded-lg p-1 text-[#9AAEA1] transition hover:bg-rose-50 hover:text-rose-600">
+                                  <Trash2 className="h-3.5 w-3.5" />
                                 </button>
                               </div>
                             </div>
@@ -631,8 +704,10 @@ export const LeadsSeekersPage: React.FC = () => {
                       <td className="px-4 py-3.5 text-xs text-[#4D6256] dark:text-[#B4C7BC]">{lead.assignedTo}</td>
                       <td className="px-4 py-3.5">
                         <div className="flex items-center justify-end gap-1.5">
-                          <button type="button" onClick={() => openDialog('quote', lead)} title="Create quote" className="rounded-lg border border-[#DCE3DC] p-1.5 text-[#5A7D6A] transition hover:bg-[#E9EFEA] dark:border-[#283D32] dark:text-[#9BB7A6] dark:hover:bg-[#21342A]"><BadgeDollarSign className="h-3.5 w-3.5" /></button>
+                          <button type="button" onClick={() => openDialog('quote', { seniorName: lead.seniorName, careLevel: lead.careLevel, monthlyRate: String(lead.monthlyBudget) })} title="Create quote" className="rounded-lg border border-[#DCE3DC] p-1.5 text-[#5A7D6A] transition hover:bg-[#E9EFEA] dark:border-[#283D32] dark:text-[#9BB7A6] dark:hover:bg-[#21342A]"><BadgeDollarSign className="h-3.5 w-3.5" /></button>
                           <button type="button" onClick={() => handleSendPacket(lead)} title="Send packet" className="inline-flex items-center gap-1 rounded-lg border border-[#2F4F3E]/30 px-2.5 py-1 text-xs font-semibold text-[#2F4F3E] transition hover:bg-[#E9EFEA] dark:border-[#5A7D6A]/40 dark:text-[#C8DBD0] dark:hover:bg-[#21342A]"><Send className="h-3 w-3" /> Send packet</button>
+                          <button type="button" onClick={() => openEditLead(lead)} title={`Edit ${lead.seniorName}`} className="rounded-lg border border-[#DCE3DC] p-1.5 text-[#5E7366] transition hover:bg-[#E9EFEA] dark:border-[#283D32] dark:text-[#9BB7A6]"><Pencil className="h-3.5 w-3.5" /></button>
+                          <button type="button" onClick={() => setConfirmDelete({ kind: 'lead', id: lead.id, name: lead.seniorName })} title={`Delete ${lead.seniorName}`} className="rounded-lg border border-[#DCE3DC] p-1.5 text-[#9AAEA1] transition hover:bg-rose-50 hover:text-rose-600 dark:border-[#283D32]"><Trash2 className="h-3.5 w-3.5" /></button>
                         </div>
                       </td>
                     </tr>
@@ -700,7 +775,7 @@ export const LeadsSeekersPage: React.FC = () => {
                     <span className="text-[10px] text-[#9AAEA1] dark:text-[#7E9587]">Received {request.createdAt}</span>
                     <div className="flex items-center gap-1.5">
                       <div className="relative">
-                        <select value={request.status} onChange={(e) => updateRequestStatus(request.id, e.target.value as RequestStatus)} className={`${fieldClass(false)} !w-auto py-1.5 pl-3 pr-8 text-[11px] font-semibold`}>
+                        <select value={request.status} onChange={(e) => updateRequestStatus(request.id, e.target.value as RequestStatus)} className={compactSelectClass}>
                           {REQUEST_STATUSES.map((status) => <option key={status}>{status}</option>)}
                         </select>
                         <SelectChevron />
@@ -708,6 +783,8 @@ export const LeadsSeekersPage: React.FC = () => {
                       <button type="button" onClick={() => convertRequestToLead(request.id)} disabled={request.status === 'Converted'} title="Convert to pipeline lead" className="inline-flex items-center gap-1 rounded-lg bg-[#2F4F3E] px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#253F31] disabled:opacity-40">
                         <ArrowUpRight className="h-3 w-3" /> Convert
                       </button>
+                      <button type="button" onClick={() => openEditRequest(request)} title={`Edit ${request.seniorName}`} className="rounded-lg border border-[#DCE3DC] p-1.5 text-[#5E7366] transition hover:bg-[#E9EFEA] dark:border-[#283D32] dark:text-[#9BB7A6]"><Pencil className="h-3.5 w-3.5" /></button>
+                      <button type="button" onClick={() => setConfirmDelete({ kind: 'request', id: request.id, name: request.seniorName })} title={`Delete ${request.seniorName}`} className="rounded-lg border border-[#DCE3DC] p-1.5 text-[#9AAEA1] transition hover:bg-rose-50 hover:text-rose-600 dark:border-[#283D32]"><Trash2 className="h-3.5 w-3.5" /></button>
                     </div>
                   </div>
                 </div>
@@ -793,9 +870,12 @@ export const LeadsSeekersPage: React.FC = () => {
                       </td>
                       <td className="px-4 py-3.5 text-xs text-[#5E7366] dark:text-[#9BB7A6]">{quote.validUntil}</td>
                       <td className="px-4 py-3.5 text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                        <button type="button" onClick={() => openEditQuote(quote)} title={`Edit quote for ${quote.seniorName}`} className="rounded-lg border border-[#DCE3DC] p-1.5 text-[#5E7366] transition hover:bg-[#E9EFEA] dark:border-[#283D32] dark:text-[#9BB7A6]"><Pencil className="h-3.5 w-3.5" /></button>
                         <button type="button" onClick={() => removeQuote(quote.id)} title="Delete quote" className="rounded-lg p-1.5 text-[#9AAEA1] transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/10">
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -806,8 +886,8 @@ export const LeadsSeekersPage: React.FC = () => {
         </div>
       )}
 
-      {dialog === 'seeker' && (
-        <Modal title="Add care seeker" description="Capture the senior, the family contact, and the care needs that drive the placement." icon={UserCheck} saveLabel="Save seeker" onClose={closeDialog} onSubmit={handleSubmit} wide>
+      {dialog?.type === 'seeker' && (
+        <Modal title={dialog.id ? 'Edit care seeker' : 'Add care seeker'} description="Capture the senior, the family contact, and the care needs that drive the placement." icon={UserCheck} saveLabel={dialog.id ? 'Save changes' : 'Save seeker'} onClose={closeDialog} onSubmit={handleSubmit} wide>
           <div className="space-y-4">
             <SectionTitle>Care seeker</SectionTitle>
             <div className="grid gap-4 sm:grid-cols-2">
@@ -838,7 +918,7 @@ export const LeadsSeekersPage: React.FC = () => {
                 <div className="relative"><InputIcon icon={Mail} /><input id="lead-email" type="email" value={form.email} onChange={(e) => patchForm({ email: e.target.value })} placeholder="name@example.com" className={fieldClass(Boolean(errors.email))} /></div>
               </Field>
               <Field label="Phone" htmlFor="lead-phone">
-                <div className="relative"><InputIcon icon={Phone} /><input id="lead-phone" type="tel" value={form.phone} onChange={(e) => patchForm({ phone: e.target.value })} placeholder="(415) 555-0100" className={fieldClass()} /></div>
+                <PhoneInput id="lead-phone" value={form.phone} onChange={(phone) => patchForm({ phone })} />
               </Field>
               <Field label="City" htmlFor="lead-city">
                 <div className="relative"><InputIcon icon={MapPin} /><input id="lead-city" value={form.city} onChange={(e) => patchForm({ city: e.target.value })} placeholder="e.g. Oakridge" className={fieldClass()} /></div>
@@ -851,8 +931,8 @@ export const LeadsSeekersPage: React.FC = () => {
         </Modal>
       )}
 
-      {dialog === 'request' && (
-        <Modal title="Log care request" description="Record an incoming family inquiry so it can be qualified and converted into a pipeline lead." icon={Handshake} saveLabel="Log request" onClose={closeDialog} onSubmit={handleSubmit}>
+      {dialog?.type === 'request' && (
+        <Modal title={dialog.id ? 'Edit care request' : 'Log care request'} description="Record an incoming family inquiry so it can be qualified and converted into a pipeline lead." icon={Handshake} saveLabel={dialog.id ? 'Save changes' : 'Log request'} onClose={closeDialog} onSubmit={handleSubmit}>
           <div className="space-y-4">
             <SectionTitle>Request details</SectionTitle>
             <div className="grid gap-4 sm:grid-cols-2">
@@ -877,7 +957,7 @@ export const LeadsSeekersPage: React.FC = () => {
                 <div className="relative"><InputIcon icon={Mail} /><input id="request-email" type="email" value={form.email} onChange={(e) => patchForm({ email: e.target.value })} placeholder="name@example.com" className={fieldClass(Boolean(errors.email))} /></div>
               </Field>
               <Field label="Phone" htmlFor="request-phone">
-                <div className="relative"><InputIcon icon={Phone} /><input id="request-phone" type="tel" value={form.phone} onChange={(e) => patchForm({ phone: e.target.value })} placeholder="(415) 555-0100" className={fieldClass()} /></div>
+                <PhoneInput id="request-phone" value={form.phone} onChange={(phone) => patchForm({ phone })} />
               </Field>
               <Field label="Request notes" htmlFor="request-notes">
                 <div className="relative"><MessageSquare className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-[#9BB7A6]" aria-hidden="true" /><textarea id="request-notes" rows={2} value={form.notes} onChange={(e) => patchForm({ notes: e.target.value })} placeholder="What is the family looking for?" className={`${fieldClass()} py-2.5`} /></div>
@@ -887,8 +967,8 @@ export const LeadsSeekersPage: React.FC = () => {
         </Modal>
       )}
 
-      {dialog === 'quote' && (
-        <Modal title="Create quote" description="Put together a care services proposal with pricing, term, and validity." icon={BadgeDollarSign} saveLabel="Create quote" onClose={closeDialog} onSubmit={handleSubmit}>
+      {dialog?.type === 'quote' && (
+        <Modal title={dialog.id ? 'Edit quote' : 'Create quote'} description="Put together a care services proposal with pricing, term, and validity." icon={BadgeDollarSign} saveLabel={dialog.id ? 'Save changes' : 'Create quote'} onClose={closeDialog} onSubmit={handleSubmit}>
           <div className="space-y-4">
             <SectionTitle>Quote details</SectionTitle>
             <div className="grid gap-4 sm:grid-cols-2">
