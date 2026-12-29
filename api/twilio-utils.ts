@@ -28,3 +28,8 @@ export function getTwilioCredentials() {
 export function twilioAuthHeader(accountSid: string, authToken: string): string {
   return `Basic ${Buffer.from(`${accountSid}:${authToken}`).toString('base64')}`;
 }
+
+// Prevent Vercel from treating this shared helper as a broken serverless function.
+export default function handler(_req: VercelRequest, res: { status: (code: number) => { json: (body: unknown) => void } }) {
+  res.status(404).json({ error: 'Not found' });
+}
