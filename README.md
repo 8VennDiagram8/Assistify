@@ -38,7 +38,14 @@ The Sources & Contacts call dialog uses the Twilio Voice JS SDK for true two-way
 2. Set `TWILIO_TWIML_APP_SID` to that App SID (starts with `AP...`) along with `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY_SID`, `TWILIO_API_SECRET`, `TWILIO_AUTH_TOKEN`, and `TWILIO_PHONE_NUMBER` in Vercel.
 3. Browser microphone permission is required when starting a call.
 
-Greeting prompts are intentionally disabled for now (`ENABLE_GREETINGS = false` in `api/make-call.ts`). Calls are recorded for post-call AI transcription in Call Logs.
+Greeting prompts are intentionally disabled for now (`ENABLE_GREETINGS = false` in `api/make-call.ts`).
+
+## AI call transcription
+Calls are recorded (`<Dial record="true">`). After a call ends, `/api/twilio-transcription` fetches the Twilio recording and transcribes it with Whisper.
+
+- Set `GROQ_API_KEY` (recommended) or `OPENAI_API_KEY` in Vercel env vars.
+- Without a transcription key, calls still work but Call Logs will show no transcript.
+- Twilio must be able to access the recording (default Twilio recording settings are fine).
 
 > Never commit real secrets or place service-role/auth tokens in `VITE_*` variables.
 

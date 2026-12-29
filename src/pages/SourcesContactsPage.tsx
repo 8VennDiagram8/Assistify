@@ -363,7 +363,7 @@ const buildScript = (target: CallTarget): ScriptLine[] => {
 };
 
 const buildSummary = (target: CallTarget, lines: TranscriptLine[]) => {
-  if (!lines.length) return 'Call ended before transcription began.';
+  if (!lines.length) return `Call completed with ${target.name}. No transcript was available (recording may still be processing, or GROQ_API_KEY/OPENAI_API_KEY is not configured).`;
   return `${target.name} at ${target.organization} discussed current availability, care-level fit, and next steps. The advisor will share placement criteria and arrange a follow-up.`;
 };
 
@@ -529,9 +529,16 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
       let finalLines = linesRef.current;
       const sid = callSidRef.current;
       if (callModeRef.current === 'twilio' && sid) {
-        const transcript = await fetchTwilioTranscript(sid);
-        const known = new Set(finalLines.map((line) => line.id));
-        finalLines = [...finalLines, ...transcript.lines.filter((line) => !known.has(line.id))];
+        // Recording/transcription can take a moment after hangup; retry briefly.
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          const transcript = await fetchTwilioTranscript(sid);
+          if (transcript.lines.length) {
+            const known = new Set(finalLines.map((line) => line.id));
+            finalLines = [...finalLines, ...transcript.lines.filter((line) => !known.has(line.id))];
+            break;
+          }
+          if (attempt < 3) await new Promise((resolve) => window.setTimeout(resolve, 2500));
+        }
       }
       const now = new Date();
       onSave({
