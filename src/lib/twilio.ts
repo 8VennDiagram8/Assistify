@@ -1,5 +1,21 @@
 import type { TranscriptLine } from '../types/crm';
 
+export interface TwilioTokenResponse {
+  simulated?: boolean;
+  token?: string;
+  message?: string;
+  error?: string;
+}
+
+export async function fetchTwilioAccessToken(): Promise<TwilioTokenResponse> {
+  try {
+    const res = await fetch('/api/twilio-token');
+    return (await res.json()) as TwilioTokenResponse;
+  } catch {
+    return { error: 'Unable to reach the calling service.' };
+  }
+}
+
 export interface TwilioCallResponse {
   simulated: boolean;
   callSid?: string;

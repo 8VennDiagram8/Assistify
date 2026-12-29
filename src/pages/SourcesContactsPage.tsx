@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import type { Call as TwilioCall, Device as TwilioDevice } from '@twilio/voice-sdk';
 import {
   Award,
   Building2,
@@ -29,7 +30,7 @@ import {
 } from 'lucide-react';
 import { PhoneInput } from '../components/PhoneInput';
 import { useCrm } from '../context/CrmContext';
-import { fetchTwilioTranscript, startTwilioCall } from '../lib/twilio';
+import { fetchTwilioAccessToken, fetchTwilioTranscript } from '../lib/twilio';
 import type { CallLog, CareLevel, LeadSeeker, SourceContact, TranscriptLine, UrgencyLevel } from '../types/crm';
 
 type DirectoryFormType = 'care-seeker' | 'contact' | 'provider';
@@ -391,52 +392,27 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
   const [callSid, setCallSid] = useState<string | null>(null);
   const [callError, setCallError] = useState('');
   const timers = useRef<number[]>([]);
+  const deviceRef = useRef<TwilioDevice | null>(null);
+  const connectionRef = useRef<TwilioCall | null>(null);
+  const savedRef = useRef(false);
 
   const target = targets.find((item) => item.id === selectedId) ?? targets[0];
   const script = target ? buildScript(target) : [];
 
+  const clearTimers = () => {
+    timers.current.forEach((id) => window.clearTimeout(id));
+    timers.current = [];
+  };
+
   useEffect(() => {
-    const ids = timers.current;
-    return () => ids.forEach((id) => window.clearTimeout(id));
+    return () => {
+      clearTimers();
+      try { connectionRef.current?.disconnect(); } catch { /* ignore */ }
+      try { deviceRef.current?.destroy(); } catch { /* ignore */ }
+    };
   }, []);
 
-  const startCall = async () => {
-    if (!target || !script.length) return;
-    setCallError('');
-    setPhase('connecting');
-
-    const result = await startTwilioCall({
-      to: target.phone,
-      contactName: target.name,
-      organization: target.organization,
-      advisorName: user?.fullName,
-    });
-
-    if (result.error) {
-      setCallError(result.error);
-      setPhase('setup');
-      return;
-    }
-
-    if (!result.simulated && result.callSid) {
-      const sid = result.callSid;
-      setCallMode('twilio');
-      setCallSid(sid);
-      setPhase('connected');
-      const tick = window.setInterval(() => setSeconds((value) => value + 1), 1000);
-      const poll = window.setInterval(async () => {
-        const transcript = await fetchTwilioTranscript(sid);
-        if (!transcript.lines.length) return;
-        setLines((current) => {
-          const known = new Set(current.map((line) => line.id));
-          const fresh = transcript.lines.filter((line) => !known.has(line.id));
-          return fresh.length ? [...current, ...fresh] : current;
-        });
-      }, 4000);
-      timers.current.push(tick, poll);
-      return;
-    }
-
+  const startDemoCall = () => {
     setCallMode('demo');
     const connectTimer = window.setTimeout(() => {
       setPhase('connected');
@@ -464,13 +440,84 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
     timers.current.push(connectTimer);
   };
 
-  const endCall = async () => {
-    timers.current.forEach((id) => window.clearTimeout(id));
-    timers.current = [];
-    if (!target) {
-      onClose();
+  const startCall = async () => {
+    if (!target || !script.length) return;
+    setCallError('');
+    savedRef.current = false;
+    setPhase('connecting');
+
+    const tokenResult = await fetchTwilioAccessToken();
+    if (tokenResult.error) {
+      setCallError(tokenResult.error);
+      setPhase('setup');
       return;
     }
+    if (tokenResult.simulated || !tokenResult.token) {
+      startDemoCall();
+      return;
+    }
+
+    try {
+      const { Device } = await import('@twilio/voice-sdk');
+      const device = new Device(tokenResult.token);
+      deviceRef.current = device;
+      device.on('error', (error) => {
+        clearTimers();
+        setCallError(error.message || 'Twilio call failed.');
+        setPhase('setup');
+      });
+
+      const connection = await device.connect({
+        params: {
+          to: target.phone,
+          contactName: target.name,
+          organization: target.organization,
+          identity: user?.email || 'assistify-advisor',
+        },
+      });
+      connectionRef.current = connection;
+      connection.on('mute', (isMuted) => setMuted(isMuted));
+      connection.on('error', (error) => {
+        clearTimers();
+        setCallError(error.message || 'Call was interrupted.');
+        setPhase('setup');
+      });
+      connection.on('disconnect', () => {
+        clearTimers();
+        if (!savedRef.current) {
+          savedRef.current = true;
+          saveCallLog();
+        }
+      });
+
+      const sid = connection.parameters.CallSid || null;
+      setCallMode('twilio');
+      setCallSid(sid);
+      setPhase('connected');
+      const tick = window.setInterval(() => setSeconds((value) => value + 1), 1000);
+      timers.current.push(tick);
+      if (sid) {
+        const poll = window.setInterval(async () => {
+          const transcript = await fetchTwilioTranscript(sid);
+          if (!transcript.lines.length) return;
+          setLines((current) => {
+            const known = new Set(current.map((line) => line.id));
+            const fresh = transcript.lines.filter((line) => !known.has(line.id));
+            return fresh.length ? [...current, ...fresh] : current;
+          });
+        }, 5000);
+        timers.current.push(poll);
+      }
+    } catch (error) {
+      clearTimers();
+      setCallError(error instanceof Error ? error.message : 'Unable to start the call.');
+      setPhase('setup');
+    }
+  };
+
+  const saveCallLog = async () => {
+    if (!target || savedRef.current) return;
+    savedRef.current = true;
     let finalLines = lines;
     if (callMode === 'twilio' && callSid) {
       const transcript = await fetchTwilioTranscript(callSid);
@@ -491,6 +538,23 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
       sentiment: finalLines.length ? 'Positive' : 'Neutral',
       transcript: finalLines,
     });
+  };
+
+  const endCall = async () => {
+    clearTimers();
+    if (connectionRef.current) {
+      try { connectionRef.current.disconnect(); } catch { /* ignore */ }
+      connectionRef.current = null;
+    }
+    try { deviceRef.current?.destroy(); } catch { /* ignore */ }
+    deviceRef.current = null;
+    await saveCallLog();
+  };
+
+  const toggleMute = () => {
+    const next = !muted;
+    if (connectionRef.current) connectionRef.current.mute(next);
+    else setMuted(next);
   };
 
   return (
@@ -598,7 +662,7 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
             <div className="mt-10 flex items-center justify-center gap-4">
               <button
                 type="button"
-                onClick={() => setMuted((value) => !value)}
+                onClick={toggleMute}
                 aria-label={muted ? 'Unmute' : 'Mute'}
                 className="flex flex-col items-center gap-1.5"
               >
@@ -632,7 +696,7 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
             </div>
             <p className="mt-7 text-center text-[10px] text-[#9BB7A6]">
               {callMode === 'twilio'
-                ? 'The phone call ends when either party hangs up. AI transcription will be available in Call Logs after the call.'
+                ? 'End & save disconnects both sides of the call. AI transcription will be available in Call Logs after the call.'
                 : 'Demo call — AI transcription will be available in Call Logs after the call.'}
             </p>
           </div>
