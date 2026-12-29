@@ -7,6 +7,8 @@ function getCreds() {
   return {
     accountSid: process.env.TWILIO_ACCOUNT_SID || '',
     authToken: process.env.TWILIO_AUTH_TOKEN || '',
+    geminiKey: process.env.GEMINI_API_KEY || '',
+    geminiModel: process.env.GEMINI_TRANSCRIBE_MODEL || 'gemini-transcribe-1',
     openaiKey: process.env.OPENAI_API_KEY || '',
     groqKey: process.env.GROQ_API_KEY || '',
   };
@@ -31,29 +33,45 @@ async function sleep(ms: number) {
 }
 
 function toLines(text: string): Array<{ id: string; speaker: 'Contact' | 'Assistify AI'; text: string; timestamp: string }> {
-  const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
+  const cleaned = String(text || '').replace(/\r/g, '').trim();
   if (!cleaned) return [];
-  const parts = cleaned.match(/[^.!?]+[.!?]?/g)?.map((p) => p.trim()).filter(Boolean) || [cleaned];
-  const chunks: string[] = [];
-  let current = '';
-  for (const part of parts) {
-    const next = current ? `${current} ${part}` : part;
-    if (next.length > 180 && current) { chunks.push(current); current = part; } else { current = next; }
+
+  // If Gemini returned labeled lines, keep them.
+  const labeled: Array<{ speaker: 'Contact' | 'Assistify AI'; text: string }> = [];
+  for (const raw of cleaned.split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    const m = line.match(/^(Speaker\s*\d+|Contact|Caller|Customer|Agent|Advisor|Assistify\s*AI|Assistify)\s*[:\-]\s*(.+)$/i);
+    if (m) {
+      const who = m[1].toLowerCase();
+      const speaker = /(agent|advisor|assistify)/i.test(who) ? 'Assistify AI' : 'Contact';
+      labeled.push({ speaker, text: m[2].trim() });
+    }
   }
-  if (current) chunks.push(current);
-  return chunks.slice(0, 80).map((chunk, index) => {
+  const source = labeled.length ? labeled : cleaned.replace(/\s+/g, ' ').match(/[^.!?]+[.!?]?/g)?.map((p) => ({ speaker: 'Contact' as const, text: p.trim() })).filter((p) => p.text) || [{ speaker: 'Contact' as const, text: cleaned }];
+
+  const chunks: Array<{ speaker: 'Contact' | 'Assistify AI'; text: string }> = [];
+  for (const item of source) {
+    let current = '';
+    for (const part of item.text.split(/(?<=[.!?])\s+/)) {
+      const next = current ? `${current} ${part}` : part;
+      if (next.length > 180 && current) { chunks.push({ speaker: item.speaker, text: current }); current = part; }
+      else current = next;
+    }
+    if (current) chunks.push({ speaker: item.speaker, text: current });
+  }
+
+  return chunks.slice(0, 100).map((chunk, index) => {
     const seconds = index * 8;
     const mm = String(Math.floor(seconds / 60)).padStart(2, '0');
     const ss = String(seconds % 60).padStart(2, '0');
-    return { id: `tx-${index}-${chunk.slice(0, 12).replace(/\W+/g, '') || index}`, speaker: (index % 2 === 0 ? 'Contact' : 'Assistify AI') as 'Contact' | 'Assistify AI', text: chunk, timestamp: `${mm}:${ss}` };
+    return { id: `tx-${index}-${chunk.text.slice(0, 12).replace(/\W+/g, '') || index}`, speaker: chunk.speaker, text: chunk.text, timestamp: `${mm}:${ss}` };
   });
 }
 
 async function downloadRecording(accountSid: string, auth: string, recordingSid: string): Promise<{ audio: Buffer | null; detail?: string }> {
   const base = `https://api.twilio.com/2010-04-01/Accounts/${accountSid}`;
   const mediaUrl = `${base}/Recordings/${recordingSid}.mp3`;
-
-  // Attempt 1: fetch with auth, follow redirects manually so we don't leak auth to CDN incorrectly.
   const first = await fetch(mediaUrl, { headers: { Authorization: auth }, redirect: 'manual' });
   if (first.status >= 300 && first.status < 400) {
     const location = first.headers.get('location');
@@ -72,60 +90,69 @@ async function downloadRecording(accountSid: string, auth: string, recordingSid:
     if (arr.byteLength > 1024) return { audio: Buffer.from(arr) };
     return { audio: null, detail: `recording-too-small:${arr.byteLength}` };
   }
-
-  // Attempt 2: direct follow (some runtimes handle this fine).
   const second = await fetch(mediaUrl, { headers: { Authorization: auth }, redirect: 'follow' });
   if (second.ok) {
     const arr = await second.arrayBuffer();
     if (arr.byteLength > 1024) return { audio: Buffer.from(arr) };
     return { audio: null, detail: `recording-too-small:${arr.byteLength}` };
   }
-
   return { audio: null, detail: `recording-http-${first.status}/${second.status}` };
 }
 
-async function transcribeWithGroq(audio: Buffer, fileName: string, apiKey: string): Promise<{ text: string | null; detail?: string }> {
-  const form = new FormData();
-  form.append('file', new Blob([new Uint8Array(audio)], { type: 'audio/mpeg' }), fileName);
-  form.append('model', 'whisper-large-v3-turbo');
-  form.append('response_format', 'json');
-  const response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${apiKey}` },
-    body: form,
-  });
-  const bodyText = await response.text();
-  if (!response.ok) return { text: null, detail: `groq-${response.status}:${bodyText.slice(0, 180)}` };
-  try {
-    const data = JSON.parse(bodyText) as { text?: string };
-    return { text: data.text?.trim() || null };
-  } catch {
-    return { text: null, detail: 'groq-invalid-json' };
-  }
-}
+async function transcribeWithGemini(audio: Buffer, apiKey: string, model: string): Promise<{ text: string | null; detail?: string }> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const body = {
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          {
+            text:
+              'Transcribe this phone call audio accurately. Return plain text only. ' +
+              'If you can identify speakers, label each line as "Contact:" or "Advisor:" on its own line. ' +
+              'Do not add summaries, headings, or timestamps.',
+          },
+          {
+            inline_data: {
+              mime_type: 'audio/mpeg',
+              data: audio.toString('base64'),
+            },
+          },
+        ],
+      },
+    ],
+    generationConfig: { temperature: 0.1 },
+  };
 
-async function transcribeWithOpenAI(audio: Buffer, fileName: string, apiKey: string): Promise<{ text: string | null; detail?: string }> {
-  const form = new FormData();
-  form.append('file', new Blob([new Uint8Array(audio)], { type: 'audio/mpeg' }), fileName);
-  form.append('model', 'whisper-1');
-  form.append('response_format', 'json');
-  const response = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+  const response = await fetch(url, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${apiKey}` },
-    body: form,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
   });
   const bodyText = await response.text();
-  if (!response.ok) return { text: null, detail: `openai-${response.status}:${bodyText.slice(0, 180)}` };
+  if (!response.ok) return { text: null, detail: `gemini-${response.status}:${bodyText.slice(0, 220)}` };
+
   try {
-    const data = JSON.parse(bodyText) as { text?: string };
-    return { text: data.text?.trim() || null };
+    const data = JSON.parse(bodyText) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      promptFeedback?: { blockReason?: string };
+    };
+    const text = (data.candidates?.[0]?.content?.parts || [])
+      .map((part) => part.text || '')
+      .join('\n')
+      .trim();
+    if (text) return { text };
+    const block = data.promptFeedback?.blockReason;
+    return { text: null, detail: block ? `gemini-blocked:${block}` : 'gemini-empty-response' };
   } catch {
-    return { text: null, detail: 'openai-invalid-json' };
+    return { text: null, detail: 'gemini-invalid-json' };
   }
 }
 
 export default async function handler(req: VercelReq, res: VercelRes) {
   if (req.method === 'POST') {
+    // Twilio recordingStatusCallback webhook. We don't need to persist server-side;
+    // the frontend polls GET after the call and we transcribe on demand.
     res.status(200);
     res.setHeader('Content-Type', 'text/xml; charset=utf-8');
     return res.send('<?xml version="1.0" encoding="UTF-8"?><Response/>');
@@ -139,7 +166,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     return res.status(400).json({ error: 'Invalid callSid' });
   }
 
-  const { accountSid, authToken, openaiKey, groqKey } = getCreds();
+  const { accountSid, authToken, geminiKey, geminiModel } = getCreds();
   if (!accountSid || !authToken) {
     return res.status(200).json({ simulated: true, lines: [] });
   }
@@ -148,24 +175,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   const base = `https://api.twilio.com/2010-04-01/Accounts/${accountSid}`;
 
   try {
-    // Native Twilio transcriptions (rare, but check).
-    const callTx = await fetchJson<{ transcriptions?: Array<{ sid: string; transcription_text?: string; duration?: string }> }>(
-      `${base}/Calls/${callSid}/Transcriptions.json?PageSize=50`
-    );
-    const nativeLines = (callTx?.transcriptions || [])
-      .filter((item) => item.transcription_text?.trim())
-      .map((item, index) => {
-        const seconds = Number(item.duration) || index * 8;
-        return {
-          id: item.sid,
-          speaker: (index % 2 === 0 ? 'Contact' : 'Assistify AI') as 'Contact' | 'Assistify AI',
-          text: String(item.transcription_text || '').trim(),
-          timestamp: `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`,
-        };
-      });
-    if (nativeLines.length) return res.status(200).json({ simulated: false, lines: nativeLines, source: 'twilio-native' });
-
-    // Find recording for the call. For <Dial> recordings, the recording may be on the child call leg.
+    // Find recording for the call (parent, subresource, child legs, then account fallback).
     const findRecording = async () => {
       const direct = await fetchJson<{ recordings?: Array<{ sid: string; status?: string; duration?: string }> }>(
         `${base}/Calls/${callSid}/Recordings.json?PageSize=20`
@@ -173,7 +183,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       let rec = (direct?.recordings || [])[0];
       if (rec) return { rec, source: 'parent-recordings' as const };
 
-      const parent = await fetchJson<{ subresource_uris?: { recordings?: string; calls?: string }; status?: string }>(
+      const parent = await fetchJson<{ subresource_uris?: { recordings?: string }; status?: string }>(
         `${base}/Calls/${callSid}.json`
       );
       if (parent?.subresource_uris?.recordings) {
@@ -195,14 +205,13 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         if (rec) return { rec, source: 'child-recordings' as const, childSid: child.sid };
       }
 
-      // Fallback: account recordings filtered by call sid.
       const accountRecs = await fetchJson<{ recordings?: Array<{ sid: string; status?: string; duration?: string; call_sid?: string }> }>(
         `${base}/Recordings.json?CallSid=${encodeURIComponent(callSid)}&PageSize=20`
       );
       rec = (accountRecs?.recordings || [])[0];
       if (rec) return { rec, source: 'account-recordings' as const };
 
-      return { rec: undefined, source: 'none' as const, parentStatus: parent?.status, childCount: (children?.calls || []).length };
+      return { rec: undefined as undefined, source: 'none' as const, parentStatus: parent?.status, childCount: (children?.calls || []).length };
     };
 
     let found = await findRecording();
@@ -219,13 +228,14 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       });
     }
 
-    if (!openaiKey && !groqKey) {
+    if (!geminiKey) {
       return res.status(200).json({
         simulated: false,
         lines: [],
         pending: false,
         reason: 'no-transcription-provider',
-        message: 'Call recording exists but no GROQ_API_KEY or OPENAI_API_KEY is configured.',
+        message: 'Call recording exists but GEMINI_API_KEY is not configured.',
+        recordingSid: recording.sid,
       });
     }
 
@@ -242,24 +252,12 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       return res.status(200).json({ simulated: false, lines: [], pending: true, reason: 'recording-not-downloadable', detail: downloadDetail, recordingSid: recording.sid });
     }
 
-    let text: string | null = null;
-    let detail = '';
-    if (groqKey) {
-      const r = await transcribeWithGroq(audio, `${recording.sid}.mp3`, groqKey);
-      text = r.text;
-      detail = r.detail || '';
-    }
-    if (!text && openaiKey) {
-      const r = await transcribeWithOpenAI(audio, `${recording.sid}.mp3`, openaiKey);
-      text = r.text;
-      detail = detail || r.detail || '';
+    const result = await transcribeWithGemini(audio, geminiKey, geminiModel);
+    if (!result.text) {
+      return res.status(200).json({ simulated: false, lines: [], pending: false, reason: 'transcription-failed', detail: result.detail || 'gemini-empty', recordingSid: recording.sid });
     }
 
-    if (!text) {
-      return res.status(200).json({ simulated: false, lines: [], pending: false, reason: 'transcription-failed', detail });
-    }
-
-    return res.status(200).json({ simulated: false, lines: toLines(text), transcriptText: text, source: groqKey ? 'groq' : 'openai' });
+    return res.status(200).json({ simulated: false, lines: toLines(result.text), transcriptText: result.text, source: `gemini:${geminiModel}`, recordingSid: recording.sid });
   } catch (error) {
     return res.status(200).json({
       lines: [],

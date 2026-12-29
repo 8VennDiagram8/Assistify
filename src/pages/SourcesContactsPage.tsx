@@ -363,7 +363,7 @@ const buildScript = (target: CallTarget): ScriptLine[] => {
 };
 
 const buildSummary = (target: CallTarget, lines: TranscriptLine[]) => {
-  if (!lines.length) return `Call completed with ${target.name}. No transcript was available (recording may still be processing, or GROQ_API_KEY/OPENAI_API_KEY is not configured).`;
+  if (!lines.length) return `Call completed with ${target.name}. No transcript was available (recording may still be processing, or GEMINI_API_KEY is not configured).`;
   return `${target.name} at ${target.organization} discussed current availability, care-level fit, and next steps. The advisor will share placement criteria and arrange a follow-up.`;
 };
 
@@ -546,7 +546,7 @@ const CallDialog: React.FC<CallDialogProps> = ({ targets, initialTargetId, onClo
       const now = new Date();
       const summary = finalLines.length
         ? buildSummary(target, finalLines)
-        : `Call completed with ${target.name}. No transcript was available${transcriptNote ? ` (${transcriptNote})` : ' (recording may still be processing, or transcription key may be missing)'}.`;
+        : `Call completed with ${target.name}. No transcript was available${transcriptNote ? ` (${transcriptNote})` : ' (recording may still be processing, or GEMINI_API_KEY may be missing)'}.`;
       onSave({
         contactName: target.name,
         organization: target.organization,
