@@ -1,7 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { getBaseUrl, getTwilioCredentials, normalizePhone, twilioAuthHeader } from './twilio-utils.js';
-
-export const config = { runtime: 'nodejs' };
+import { getBaseUrl, getTwilioCredentials, normalizePhone, twilioAuthHeader } from './twilio-utils';
 
 interface CallPayload {
   to?: string;

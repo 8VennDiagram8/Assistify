@@ -1,7 +1,4 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { getClientIdentity } from './twilio-config.js';
-
-export const config = { runtime: 'nodejs' };
 
 const encode = (value: string) => new TextEncoder().encode(value);
 const base64url = (data: Uint8Array | ArrayBuffer): string => {
@@ -29,13 +26,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   try {
-    // Always use the canonical identity so /api/twilio-incoming reaches every registered browser.
-    const identity = getClientIdentity();
+    const identity = String(req.query.identity || 'assistify-advisor').slice(0, 64);
     const now = Math.floor(Date.now() / 1000);
 
     const header = { alg: 'HS256', typ: 'JWT', cty: 'twilio-fpa;v=1' };
     const payload = {
-      jti: `${apiKeySid}-${now}-${Math.random().toString(36).slice(2, 8)}`,
+      jti: `${apiKeySid}-${now}`,
       iss: apiKeySid,
       sub: accountSid,
       iat: now,

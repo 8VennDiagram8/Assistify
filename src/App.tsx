@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Mic, X } from 'lucide-react';
-import { IncomingCallManager } from './components/IncomingCallManager';
 import { Sidebar } from './components/Sidebar';
 import { ToastStack } from './components/ToastStack';
 import { TopBar } from './components/TopBar';
+import { IncomingCallManager } from './components/IncomingCallManager';
 import { CrmProvider, useCrm } from './context/CrmContext';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { BudgetsPage } from './pages/BudgetsPage';
@@ -76,7 +76,7 @@ const MicrophoneReminder: React.FC = () => {
         <p className="mt-0.5 text-xs opacity-90">
           {status === 'denied'
             ? 'Microphone access is blocked. Please allow microphone access in your browser settings, then reload.'
-            : 'Please allow microphone access so you can make and receive two-way calls from the web.'}
+            : 'Please allow microphone access so you can make and hear two-way outbound calls from the web.'}
         </p>
       </div>
       <div className="flex shrink-0 items-center gap-2">
@@ -173,8 +173,8 @@ const WorkspaceContent: React.FC = () => {
         <TopBar onOpenMobileMenu={() => setMobileOpen(true)} />
         <MicrophoneReminder />
         <main className="flex-1 overflow-y-auto p-4 sm:p-6">{renderPage()}</main>
-        <IncomingCallManager />
       </div>
+      <IncomingCallManager />
     </div>
   );
 };

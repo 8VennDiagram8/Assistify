@@ -43,7 +43,8 @@ Run `supabase/workspace_state.sql` in the Supabase SQL Editor. This creates a sh
 The Sources & Contacts call dialog uses the Twilio Voice JS SDK for true two-way browser-to-phone audio (microphone + speaker, mute, live timer, and hang-up that ends both legs). To enable it:
 1. In Twilio Console → **Voice → TwiML Apps**, create an app (or use an existing one) with **Voice webhook** set to `https://assistify-topaz.vercel.app/api/twilio-app` (HTTP POST).
 2. Set `TWILIO_TWIML_APP_SID` to that App SID (starts with `AP...`) along with `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY_SID`, `TWILIO_API_SECRET`, `TWILIO_AUTH_TOKEN`, and `TWILIO_PHONE_NUMBER` in Vercel.
-3. Browser microphone permission is required when starting a call.
+3. For **inbound calls** (phone -> web app), set your Twilio phone number's **A CALL COMES IN** webhook to `https://assistify-topaz.vercel.app/api/twilio-incoming` (HTTP POST). The signed-in web app listens and shows an Answer/Decline UI.
+4. Browser microphone permission is required when starting/answering a call.
 
 Greeting prompts are intentionally disabled for now (`ENABLE_GREETINGS = false` in `api/make-call.ts`).
 
