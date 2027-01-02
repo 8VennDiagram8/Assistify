@@ -1,35 +1,31 @@
+import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { buildIncomingTwiml, escapeXml, readWebhookField } from './twilio-config.js';
+import { getBaseUrl, normalizePhone } from './twilio-utils.js';
+
 export const config = { runtime: 'nodejs' };
 
-function normalizePhone(raw: string): string | null {
-  const cleaned = String(raw || '').replace(/[^\d+]/g, '');
-  if (cleaned.startsWith('+')) return /^\+[1-9]\d{7,14}$/.test(cleaned) ? cleaned : null;
-  const digits = cleaned.replace(/\D/g, '');
-  if (digits.length === 10) return `+1${digits}`;
-  if (digits.length === 11 && digits.startsWith('1')) return `+${digits}`;
-  if (digits.length >= 8 && digits.length <= 15) return `+${digits}`;
-  return null;
-}
-
-function escapeXml(value: string): string {
-  return String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
-export default async function handler(req: any, res: any) {
+export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
-    const body = req.body && typeof req.body === 'object' ? req.body : {};
-    const query = req.query && typeof req.query === 'object' ? req.query : {};
-    const rawTo = body.to || body.To || body.destination || query.to || query.To || '';
-    const phone = normalizePhone(rawTo);
+    const baseUrl = getBaseUrl(req);
+    const from = readWebhookField(req, 'From');
+    const customTo = readWebhookField(req, 'to') || readWebhookField(req, 'destination');
+    const standardTo = readWebhookField(req, 'To');
 
+    // Outbound calls from the browser Twilio Voice SDK always have From = "client:..."
+    // or pass a custom "to" parameter from device.connect({ params: { to } }).
+    const isBrowserOutbound = from.startsWith('client:') || Boolean(customTo);
+
+    if (!isBrowserOutbound) {
+      // If the Twilio Phone Number's Voice Webhook points to this TwiML App URL,
+      // automatically route the inbound mobile/PSTN call to the registered web client.
+      const twiml = buildIncomingTwiml(req, baseUrl);
+      res.status(200);
+      res.setHeader('Content-Type', 'text/xml; charset=utf-8');
+      return res.send(twiml);
+    }
+
+    const phone = normalizePhone(customTo || standardTo);
     const fromNumber = process.env.TWILIO_PHONE_NUMBER || '';
-    const host = req.headers?.host || 'assistify-topaz.vercel.app';
-    const proto = req.headers?.['x-forwarded-proto'] || 'https';
-    const baseUrl = (process.env.PUBLIC_BASE_URL || `${proto}://${host}`).replace(/\/$/, '');
 
     if (!phone || !fromNumber) {
       res.status(200);

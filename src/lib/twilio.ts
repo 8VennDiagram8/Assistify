@@ -10,6 +10,10 @@ export interface TwilioTokenResponse {
 export async function fetchTwilioAccessToken(): Promise<TwilioTokenResponse> {
   try {
     const res = await fetch('/api/twilio-token');
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      return { simulated: true, message: 'Calling API is unavailable in local static preview.' };
+    }
     return (await res.json()) as TwilioTokenResponse;
   } catch {
     return { error: 'Unable to reach the calling service.' };
