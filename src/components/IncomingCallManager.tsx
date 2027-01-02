@@ -1,707 +1,247 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { PhoneIncoming, PhoneOff, Mic, MicOff, Volume2, VolumeX, X } from 'lucide-react';
 import type { Call as TwilioCall, Device as TwilioDevice } from '@twilio/voice-sdk';
-import {
-  AlertCircle,
-  Mic,
-  MicOff,
-  Phone,
-  PhoneIncoming,
-  PhoneOff,
-  Volume2,
-  VolumeX,
-  X,
-} from 'lucide-react';
+import type { TranscriptLine } from '../types/crm';
 import { useCrm } from '../context/CrmContext';
-import { fetchTwilioAccessToken } from '../lib/twilio';
+import { fetchTwilioAccessToken, fetchTwilioTranscript } from '../lib/twilio';
 
-type CallPhase = 'idle' | 'incoming' | 'connecting' | 'active';
-
-interface IncomingCallInfo {
-  from: string;
-  matchedName?: string;
-  matchedOrg?: string;
-  matchedKind?: 'Contact' | 'Provider' | 'Care seeker';
-  callSid: string;
-}
-
-function formatDuration(totalSeconds: number): string {
-  const mins = String(Math.floor(totalSeconds / 60)).padStart(2, '0');
-  const secs = String(totalSeconds % 60).padStart(2, '0');
-  return `${mins}:${secs}`;
-}
-
-function lastDigits(phone: string): string {
-  const digits = phone.replace(/\D/g, '');
-  return digits.length > 10 ? digits.slice(-10) : digits;
-}
-
-function extractCallerFrom(call: TwilioCall): string {
-  const params = (call.parameters || {}) as Record<string, string>;
-  const customFrom =
-    call.customParameters instanceof Map ? call.customParameters.get('callerPhone') || '' : '';
-  const candidate = String(params.From || customFrom || '').trim();
-  if (!candidate || candidate.startsWith('client:')) return 'Unknown number';
-  return candidate;
+function formatDuration(totalSeconds: number) {
+  const m = Math.floor(totalSeconds / 60).toString().padStart(2, '0');
+  const s = (totalSeconds % 60).toString().padStart(2, '0');
+  return `${m}:${s}`;
 }
 
 export const IncomingCallManager: React.FC = () => {
-  const { leads, sources, addCallLog } = useCrm();
-
-  const [phase, setPhase] = useState<CallPhase>('idle');
-  const [callInfo, setCallInfo] = useState<IncomingCallInfo | null>(null);
+  const { user, addCallLog } = useCrm();
+  const [status, setStatus] = useState<'idle' | 'ringing' | 'connected' | 'saving'>('idle');
+  const [callerNumber, setCallerNumber] = useState('');
   const [muted, setMuted] = useState(false);
   const [speaker, setSpeaker] = useState(true);
   const [seconds, setSeconds] = useState(0);
   const [error, setError] = useState('');
 
-  const phaseRef = useRef<CallPhase>('idle');
   const deviceRef = useRef<TwilioDevice | null>(null);
-  const callRef = useRef<TwilioCall | null>(null);
-  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
+  const incomingRef = useRef<TwilioCall | null>(null);
+  const activeRef = useRef<TwilioCall | null>(null);
   const timerRef = useRef<number | null>(null);
-  const reRegisterTimerRef = useRef<number | null>(null);
-  const registerLockRef = useRef<Promise<void> | null>(null);
-  const seenSidsRef = useRef<Set<string>>(new Set());
-  const generationRef = useRef(0);
-  const mountedRef = useRef(true);
-
-  const callInfoRef = useRef<IncomingCallInfo | null>(null);
-  const mutedRef = useRef(false);
-  const speakerRef = useRef(true);
+  const sidRef = useRef<string | null>(null);
   const secondsRef = useRef(0);
-  const wasConnectedRef = useRef(false);
-  const loggedRef = useRef(false);
+  const savedRef = useRef(false);
+  const callerRef = useRef('');
 
-  // Keep latest CRM lists accessible without re-registering the Twilio Device
-  const leadsRef = useRef(leads);
-  const sourcesRef = useRef(sources);
-  const addCallLogRef = useRef(addCallLog);
-  leadsRef.current = leads;
-  sourcesRef.current = sources;
-  addCallLogRef.current = addCallLog;
-
-  const setPhaseBoth = useCallback((next: CallPhase) => {
-    phaseRef.current = next;
-    if (mountedRef.current) setPhase(next);
-  }, []);
-
-  const stopTimer = useCallback(() => {
-    if (timerRef.current !== null) {
-      window.clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-  }, []);
-
-  const resetCallState = useCallback(() => {
-    stopTimer();
-    callRef.current = null;
-    remoteAudioRef.current = null;
-    callInfoRef.current = null;
-    wasConnectedRef.current = false;
-    loggedRef.current = false;
-    mutedRef.current = false;
-    speakerRef.current = true;
-    secondsRef.current = 0;
-    if (mountedRef.current) {
-      setMuted(false);
-      setSpeaker(true);
-      setSeconds(0);
-      setCallInfo(null);
-    }
-    setPhaseBoth('idle');
-  }, [setPhaseBoth, stopTimer]);
-
-  const recordInboundCall = useCallback(() => {
-    const info = callInfoRef.current;
-    if (!info || !wasConnectedRef.current || loggedRef.current) return;
-    loggedRef.current = true;
-    try {
-      const now = new Date();
-      addCallLogRef.current({
-        contactName: info.matchedName || info.from,
-        organization: info.matchedOrg || 'Inbound Mobile Call',
-        phone: info.from,
-        kind: info.matchedKind || 'Contact',
-        date: now.toISOString().slice(0, 10),
-        time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        durationSeconds: Math.max(1, secondsRef.current),
-        summary: `Inbound call from ${info.from} answered in Assistify web console (${formatDuration(secondsRef.current)}).`,
-        actionItems: [],
-        sentiment: 'Neutral',
-        transcript: [],
-      });
-    } catch {
-      // Never block UI cleanup if logging fails
-    }
-  }, []);
-
-  const startActivePhase = useCallback(() => {
-    if (phaseRef.current === 'active') return;
-    wasConnectedRef.current = true;
-    if (mountedRef.current) setError('');
-    setPhaseBoth('active');
-    stopTimer();
-    secondsRef.current = 0;
-    if (mountedRef.current) setSeconds(0);
-    timerRef.current = window.setInterval(() => {
-      secondsRef.current += 1;
-      if (mountedRef.current) setSeconds(secondsRef.current);
-    }, 1000);
-  }, [setPhaseBoth, stopTimer]);
-
-  const resolveCallerMatch = useCallback((fromNumber: string): Omit<IncomingCallInfo, 'from' | 'callSid'> => {
-    const targetDigits = lastDigits(fromNumber);
-    if (!targetDigits) return {};
-
-    const matchedSource = sourcesRef.current.find(
-      (s) => s.phone && lastDigits(s.phone) === targetDigits
-    );
-    if (matchedSource) {
-      return {
-        matchedName: matchedSource.contactName,
-        matchedOrg: matchedSource.organization,
-        matchedKind: 'Provider',
-      };
-    }
-
-    const matchedLead = leadsRef.current.find(
-      (l) => l.phone && lastDigits(l.phone) === targetDigits
-    );
-    if (matchedLead) {
-      return {
-        matchedName: matchedLead.familyContact || matchedLead.seniorName,
-        matchedOrg: matchedLead.seniorName,
-        matchedKind: 'Care seeker',
-      };
-    }
-
-    return {};
-  }, []);
-
-  const handleIncomingCall = useCallback(
-    (call: TwilioCall) => {
-      if (!mountedRef.current) return;
-
-      const params = (call.parameters || {}) as Record<string, string>;
-      const callSid = String(params.CallSid || params.callSid || params.call_sid || '');
-
-      // Handle duplicate invites or busy state cleanly
-      if (phaseRef.current !== 'idle') {
-        const isDuplicate = Boolean(callSid && seenSidsRef.current.has(callSid));
-        try {
-          if (isDuplicate) call.ignore();
-          else call.reject();
-        } catch {
-          // ignore
-        }
-        return;
-      }
-
-      if (callSid) {
-        seenSidsRef.current.add(callSid);
-        if (seenSidsRef.current.size > 30) {
-          seenSidsRef.current = new Set(Array.from(seenSidsRef.current).slice(-15));
-        }
-      }
-
-      const from = extractCallerFrom(call);
-      const match = resolveCallerMatch(from);
-      const info: IncomingCallInfo = {
-        from,
-        callSid,
-        ...match,
-      };
-
-      callRef.current = call;
-      callInfoRef.current = info;
-      wasConnectedRef.current = false;
-      loggedRef.current = false;
-      mutedRef.current = false;
-      speakerRef.current = true;
-      secondsRef.current = 0;
-
-      setMuted(false);
-      setSpeaker(true);
-      setSeconds(0);
-      setError('');
-      setCallInfo(info);
-      setPhaseBoth('incoming');
-
-      call.on('audio', (remoteAudio: HTMLAudioElement) => {
-        remoteAudioRef.current = remoteAudio;
-        remoteAudio.muted = !speakerRef.current;
-        remoteAudio.volume = 1;
-        void remoteAudio.play().catch(() => {});
-      });
-
-      call.on('accept', () => {
-        try {
-          call.mute(false);
-        } catch {
-          // ignore
-        }
-        const remoteStream = call.getRemoteStream();
-        if (remoteStream) {
-          remoteStream.getAudioTracks().forEach((track) => {
-            track.enabled = speakerRef.current;
-          });
-        }
-        const localStream = call.getLocalStream();
-        if (localStream) {
-          localStream.getAudioTracks().forEach((track) => {
-            track.enabled = !mutedRef.current;
-          });
-        }
-        startActivePhase();
-      });
-
-      call.on('mute', (isMuted: boolean) => {
-        mutedRef.current = Boolean(isMuted);
-        if (mountedRef.current) setMuted(Boolean(isMuted));
-      });
-
-      call.on('cancel', () => {
-        if (callRef.current === call) resetCallState();
-      });
-
-      call.on('reject', () => {
-        if (callRef.current === call) resetCallState();
-      });
-
-      call.on('disconnect', () => {
-        if (callRef.current !== call) return;
-        recordInboundCall();
-        resetCallState();
-      });
-
-      call.on('error', (err) => {
-        if (callRef.current !== call) return;
-        if (mountedRef.current) {
-          setError(err?.message || 'Inbound call encountered a connection error.');
-        }
-        recordInboundCall();
-        resetCallState();
-      });
-    },
-    [recordInboundCall, resetCallState, resolveCallerMatch, setPhaseBoth, startActivePhase]
-  );
-
-  const ensureRegistered = useCallback(async (device: TwilioDevice): Promise<void> => {
-    if (
-      device.state === 'registered' ||
-      device.state === 'registering' ||
-      device.state === 'destroyed'
-    ) {
-      return;
-    }
-    if (registerLockRef.current) return registerLockRef.current;
-
-    const task = (async () => {
-      const refreshed = await fetchTwilioAccessToken();
-      if (!refreshed.token || deviceRef.current !== device) return;
-      device.updateToken(refreshed.token);
-      if (device.state === 'unregistered') {
-        await device.register();
-      }
-    })();
-
-    registerLockRef.current = task;
-    try {
-      await task;
-    } finally {
-      registerLockRef.current = null;
-    }
-  }, []);
-
-  const initDevice = useCallback(async () => {
-    const generation = generationRef.current;
-    const tokenResult = await fetchTwilioAccessToken();
-    if (!mountedRef.current || generation !== generationRef.current) return;
-    if (tokenResult.simulated || !tokenResult.token) return;
-    if (tokenResult.error) {
-      setError(tokenResult.error);
-      return;
-    }
-
-    const { Call, Device } = await import('@twilio/voice-sdk');
-    if (!mountedRef.current || generation !== generationRef.current) return;
-    if (!Device.isSupported) {
-      setError('WebRTC voice calling is not supported in this browser.');
-      return;
-    }
-
-    const device = new Device(tokenResult.token, {
-      codecPreferences: [Call.Codec.Opus, Call.Codec.PCMU],
-      enableImprovedSignalingErrorPrecision: true,
-      closeProtection: true,
-      logLevel: 'warn',
-    });
-
-    if (!mountedRef.current || generation !== generationRef.current) {
-      try {
-        device.destroy();
-      } catch {
-        // ignore
-      }
-      return;
-    }
-
-    deviceRef.current = device;
-
-    device.on('incoming', handleIncomingCall);
-
-    device.on('tokenWillExpire', () => {
-      void (async () => {
-        const refreshed = await fetchTwilioAccessToken();
-        if (refreshed.token && deviceRef.current === device && device.state !== 'destroyed') {
-          device.updateToken(refreshed.token);
-        }
-      })().catch(() => {});
-    });
-
-    device.on('unregistered', () => {
-      if (!mountedRef.current || deviceRef.current !== device) return;
-      if (reRegisterTimerRef.current !== null) window.clearTimeout(reRegisterTimerRef.current);
-      reRegisterTimerRef.current = window.setTimeout(() => {
-        reRegisterTimerRef.current = null;
-        if (!mountedRef.current || deviceRef.current !== device) return;
-        void ensureRegistered(device).catch(() => {});
-      }, 2500);
-    });
-
-    device.on('error', (err) => {
-      if (!mountedRef.current || deviceRef.current !== device) return;
-      setError(err?.message || 'Twilio voice connection error.');
-    });
-
-    await ensureRegistered(device);
-  }, [ensureRegistered, handleIncomingCall]);
+  useEffect(() => { secondsRef.current = seconds; }, [seconds]);
 
   useEffect(() => {
-    mountedRef.current = true;
-    const generation = ++generationRef.current;
+    if (!user || user.isGuest) return;
+    let cancelled = false;
 
-    void initDevice().catch((err) => {
-      if (mountedRef.current && generation === generationRef.current) {
-        setError(err instanceof Error ? err.message : 'Failed to initialize incoming calls.');
-      }
-    });
+    const setup = async () => {
+      const tokenResult = await fetchTwilioAccessToken();
+      if (cancelled || !tokenResult.token || tokenResult.simulated) return;
+      try {
+        const { Device } = await import('@twilio/voice-sdk');
+        if (cancelled) return;
+        const device = new Device(tokenResult.token, { logLevel: 1 });
+        deviceRef.current = device;
 
-    const onVisibleOrOnline = () => {
-      if (document.visibilityState === 'hidden') return;
-      const device = deviceRef.current;
-      if (!device || device.state === 'destroyed') {
-        void initDevice().catch(() => {});
-        return;
+        device.on('incoming', (call) => {
+          // If already on a call, reject the new one.
+          if (activeRef.current || incomingRef.current) {
+            try { call.reject(); } catch { /* ignore */ }
+            return;
+          }
+          incomingRef.current = call;
+          savedRef.current = false;
+          setError('');
+          setSeconds(0);
+          secondsRef.current = 0;
+          setMuted(false);
+          setSpeaker(true);
+          const from = (call.parameters?.From as string) || (call as any).parameters?.from || 'Unknown caller';
+          callerRef.current = from;
+          setCallerNumber(from);
+          const sid = (call.parameters?.CallSid as string) || null;
+          sidRef.current = sid;
+          setStatus('ringing');
+
+          call.on('cancel', () => {
+            incomingRef.current = null;
+            activeRef.current = null;
+            setStatus('idle');
+          });
+          call.on('disconnect', () => {
+            if (timerRef.current) { window.clearInterval(timerRef.current); timerRef.current = null; }
+            incomingRef.current = null;
+            activeRef.current = null;
+            void saveLog();
+          });
+          call.on('reject', () => {
+            incomingRef.current = null;
+            setStatus('idle');
+          });
+        });
+
+        device.on('tokenWillExpire', async () => {
+          const next = await fetchTwilioAccessToken();
+          if (next.token) {
+            try { device.updateToken(next.token); } catch { /* ignore */ }
+          }
+        });
+
+        await device.register();
+      } catch (err) {
+        console.error('Incoming call device setup failed', err);
       }
-      void ensureRegistered(device).catch(() => {});
     };
 
-    document.addEventListener('visibilitychange', onVisibleOrOnline);
-    window.addEventListener('online', onVisibleOrOnline);
+    void setup();
 
     return () => {
-      mountedRef.current = false;
-      generationRef.current += 1;
-      document.removeEventListener('visibilitychange', onVisibleOrOnline);
-      window.removeEventListener('online', onVisibleOrOnline);
-      if (reRegisterTimerRef.current !== null) {
-        window.clearTimeout(reRegisterTimerRef.current);
-        reRegisterTimerRef.current = null;
-      }
-      stopTimer();
-      try {
-        callRef.current?.disconnect();
-      } catch {
-        // ignore
-      }
-      callRef.current = null;
-      const device = deviceRef.current;
+      cancelled = true;
+      if (timerRef.current) window.clearInterval(timerRef.current);
+      try { incomingRef.current?.reject(); } catch { /* ignore */ }
+      try { activeRef.current?.disconnect(); } catch { /* ignore */ }
+      try { deviceRef.current?.destroy(); } catch { /* ignore */ }
       deviceRef.current = null;
-      try {
-        device?.destroy();
-      } catch {
-        // ignore
-      }
     };
-  }, [ensureRegistered, initDevice, stopTimer]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, user?.isGuest]);
 
-  const acceptCall = useCallback(() => {
-    const call = callRef.current;
+  const saveLog = async () => {
+    if (savedRef.current) return;
+    savedRef.current = true;
+    setStatus('saving');
+    try {
+      let transcriptLines: TranscriptLine[] = [];
+      const sid = sidRef.current;
+      if (sid) {
+        for (let attempt = 0; attempt < 6; attempt += 1) {
+          const transcript = await fetchTwilioTranscript(sid);
+          if (transcript.lines.length) { transcriptLines = transcript.lines; break; }
+          if (attempt < 5) await new Promise((resolve) => window.setTimeout(resolve, 3000));
+        }
+      }
+      const now = new Date();
+      addCallLog({
+        contactName: callerRef.current || 'Unknown caller',
+        organization: 'Inbound call',
+        phone: callerRef.current || '',
+        kind: 'Contact',
+        date: now.toISOString().slice(0, 10),
+        time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        durationSeconds: Math.max(secondsRef.current, transcriptLines.length * 7),
+        summary: transcriptLines.length
+          ? `Inbound call from ${callerRef.current || 'unknown caller'} answered in Assistify.`
+          : `Inbound call from ${callerRef.current || 'unknown caller'} completed. No transcript was available.`,
+        actionItems: ['Review inbound caller details', 'Follow up if needed'],
+        sentiment: transcriptLines.length ? 'Positive' : 'Neutral',
+        transcript: transcriptLines,
+      });
+    } finally {
+      setStatus('idle');
+      sidRef.current = null;
+      setCallerNumber('');
+      callerRef.current = '';
+      setSeconds(0);
+      secondsRef.current = 0;
+    }
+  };
+
+  const answer = async () => {
+    const call = incomingRef.current;
     if (!call) return;
-    setError('');
-    setPhaseBoth('connecting');
-
     try {
-      call.accept({
-        rtcConstraints: {
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-        },
-      });
-      if (call.status() === 'open') {
-        startActivePhase();
-      }
+      await call.accept();
+      activeRef.current = call;
+      incomingRef.current = null;
+      const sid = (call.parameters?.CallSid as string) || sidRef.current;
+      sidRef.current = sid;
+
+      setStatus('connected');
+      timerRef.current = window.setInterval(() => setSeconds((v) => v + 1), 1000);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Could not accept the call. Please ensure microphone access is allowed.'
-      );
-      resetCallState();
+      setError(err instanceof Error ? err.message : 'Could not answer call.');
+      setStatus('idle');
+      incomingRef.current = null;
     }
-  }, [resetCallState, setPhaseBoth, startActivePhase]);
+  };
 
-  const endOrRejectCall = useCallback(() => {
-    const call = callRef.current;
-    if (!call) {
-      resetCallState();
-      return;
-    }
-    try {
-      const status = call.status();
-      if (status === 'pending') {
-        call.reject();
-      } else {
-        call.disconnect();
-      }
-    } catch {
-      // ignore
-    }
-    recordInboundCall();
-    resetCallState();
-  }, [recordInboundCall, resetCallState]);
+  const decline = () => {
+    const call = incomingRef.current;
+    incomingRef.current = null;
+    try { call?.reject(); } catch { /* ignore */ }
+    setStatus('idle');
+  };
 
-  const toggleMute = useCallback(() => {
-    const next = !mutedRef.current;
-    mutedRef.current = next;
+  const hangup = () => {
+    if (timerRef.current) { window.clearInterval(timerRef.current); timerRef.current = null; }
+    const call = activeRef.current;
+    activeRef.current = null;
+    try { call?.disconnect(); } catch { /* ignore */ }
+    // disconnect handler will save log
+  };
+
+  const toggleMute = () => {
+    const next = !muted;
+    try { activeRef.current?.mute(next); } catch { /* ignore */ }
     setMuted(next);
-    if (callRef.current) {
-      try {
-        callRef.current.mute(next);
-      } catch {
-        // ignore
-      }
-    }
-  }, []);
+  };
 
-  const toggleSpeaker = useCallback(() => {
-    const next = !speakerRef.current;
-    speakerRef.current = next;
-    setSpeaker(next);
-    if (remoteAudioRef.current) {
-      remoteAudioRef.current.muted = !next;
-      if (next) void remoteAudioRef.current.play().catch(() => {});
-    }
-    const stream = callRef.current?.getRemoteStream();
-    if (stream) {
-      stream.getAudioTracks().forEach((track) => {
-        track.enabled = next;
-      });
-    }
-  }, []);
-
-  if (phase === 'idle') {
-    if (!error) return null;
-    return (
-      <div className="fixed bottom-4 left-4 z-50 flex max-w-sm items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 shadow-lg dark:border-rose-500/30 dark:bg-[#2A181B] dark:text-rose-200">
-        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-        <div className="min-w-0 flex-1">
-          <p className="font-semibold">Incoming call warning</p>
-          <p className="mt-0.5 break-words">{error}</p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setError('')}
-          aria-label="Dismiss call warning"
-          className="rounded-md p-1 hover:bg-rose-100 dark:hover:bg-rose-500/20"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
-      </div>
-    );
-  }
+  if (status === 'idle') return null;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="inbound-call-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#14231B]/75 p-4 backdrop-blur-sm"
-    >
-      <div className="w-full max-w-sm overflow-hidden rounded-3xl border border-[#345242] bg-[#233B2E] text-white shadow-2xl dark:border-[#283D32] dark:bg-[#0F1914]">
-        {phase === 'incoming' && (
-          <div className="px-6 py-8 text-center">
-            <div className="mx-auto inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-[#E7D3A3]">
-              <PhoneIncoming className="h-3.5 w-3.5 animate-pulse" />
-              Incoming Call
-            </div>
-
-            <div className="relative mx-auto mt-6 flex h-20 w-20 items-center justify-center">
-              <span className="absolute inset-0 animate-ping rounded-full bg-[#C8A96A]/30" />
-              <span className="relative grid h-20 w-20 place-items-center rounded-full bg-[#C8A96A] text-[#1D2D24] shadow-lg">
-                <Phone className="h-8 w-8" />
-              </span>
-            </div>
-
-            <p className="mt-5 text-[11px] font-semibold uppercase tracking-wider text-[#A6BFB0]">
-              From
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/40 p-4">
+      <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl dark:bg-slate-900">
+        <div className="flex items-start justify-between">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">
+              {status === 'ringing' ? 'Incoming call' : status === 'saving' ? 'Saving call' : 'Call in progress'}
             </p>
-            <h2
-              id="inbound-call-title"
-              className="font-display mt-1 font-mono text-xl font-bold tracking-tight text-white"
-            >
-              {callInfo?.from || 'Unknown number'}
-            </h2>
-            {callInfo?.matchedName && (
-              <p className="mt-1 text-xs text-[#D1E0D6]">
-                {callInfo.matchedName}
-                {callInfo.matchedOrg ? ` · ${callInfo.matchedOrg}` : ''}
-              </p>
-            )}
-
-            <div className="mt-8 flex items-center justify-center gap-10">
-              <button
-                type="button"
-                onClick={endOrRejectCall}
-                aria-label="End incoming call"
-                className="flex flex-col items-center gap-2"
-              >
-                <span className="grid h-14 w-14 place-items-center rounded-full bg-rose-600 text-white shadow-lg transition hover:bg-rose-700">
-                  <PhoneOff className="h-6 w-6" />
-                </span>
-                <span className="text-xs font-semibold text-[#D1E0D6]">End</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={acceptCall}
-                aria-label="Accept incoming call"
-                className="flex flex-col items-center gap-2"
-              >
-                <span className="grid h-14 w-14 place-items-center rounded-full bg-emerald-600 text-white shadow-lg transition hover:bg-emerald-500">
-                  <Phone className="h-6 w-6" />
-                </span>
-                <span className="text-xs font-semibold text-[#D1E0D6]">Accept</span>
-              </button>
-            </div>
+            <h3 className="mt-1 text-xl font-semibold text-slate-900 dark:text-white">{callerNumber || 'Unknown caller'}</h3>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+              {status === 'ringing' ? 'Twilio inbound call' : status === 'saving' ? 'Saving transcript...' : formatDuration(seconds)}
+            </p>
           </div>
-        )}
-
-        {phase === 'connecting' && (
-          <div className="px-6 py-10 text-center">
-            <span className="mx-auto block h-12 w-12 animate-spin rounded-full border-2 border-white/20 border-t-[#C8A96A]" />
-            <h2
-              id="inbound-call-title"
-              className="font-display mt-5 text-lg font-bold text-white"
-            >
-              Connecting audio...
-            </h2>
-            <p className="mt-1 font-mono text-xs text-[#D1E0D6]">
-              {callInfo?.from || 'Unknown number'}
-            </p>
-            <button
-              type="button"
-              onClick={endOrRejectCall}
-              className="mt-6 inline-flex items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-rose-700"
-            >
-              <PhoneOff className="h-4 w-4" />
-              End Call
+          {status === 'ringing' && (
+            <button onClick={decline} className="rounded-full p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800" aria-label="Dismiss">
+              <X size={18} />
             </button>
-          </div>
-        )}
+          )}
+        </div>
 
-        {phase === 'active' && (
-          <div className="px-6 py-8 text-center">
-            <div className="mx-auto inline-flex items-center gap-2 rounded-full bg-emerald-500/20 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
-              <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
-              Call in Progress
-            </div>
+        {error && <p className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
 
-            <div className="mx-auto mt-5 grid h-20 w-20 place-items-center rounded-full bg-[#C8A96A] font-display text-2xl font-bold text-[#1D2D24] shadow-lg">
-              {callInfo?.matchedName
-                ? callInfo.matchedName
-                    .split(/\s+/)
-                    .slice(0, 2)
-                    .map((p) => p[0]?.toUpperCase() ?? '')
-                    .join('')
-                : <Phone className="h-8 w-8" />}
-            </div>
-
-            <h2
-              id="inbound-call-title"
-              className="font-display mt-4 font-mono text-xl font-bold text-white"
-            >
-              {callInfo?.from || 'Unknown number'}
-            </h2>
-            {callInfo?.matchedName && (
-              <p className="mt-1 text-xs text-[#D1E0D6]">
-                {callInfo.matchedName}
-                {callInfo.matchedOrg ? ` · ${callInfo.matchedOrg}` : ''}
-              </p>
-            )}
-
-            <p className="mt-5 font-mono text-3xl font-bold tracking-wider text-white">
-              {formatDuration(seconds)}
-            </p>
-
-            <div className="mt-8 flex items-center justify-center gap-6">
-              <button
-                type="button"
-                onClick={toggleMute}
-                aria-label={muted ? 'Unmute microphone' : 'Mute microphone'}
-                className="flex flex-col items-center gap-1.5"
-              >
-                <span
-                  className={`grid h-12 w-12 place-items-center rounded-full border transition ${
-                    muted
-                      ? 'border-white bg-white text-[#1D2D24]'
-                      : 'border-white/20 bg-white/10 text-white hover:bg-white/20'
-                  }`}
-                >
-                  {muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
-                </span>
-                <span className="text-[11px] font-semibold text-[#D1E0D6]">
-                  {muted ? 'Unmute' : 'Mute'}
-                </span>
+        <div className="mt-6 flex items-center justify-center gap-4">
+          {status === 'ringing' && (
+            <>
+              <button onClick={decline} className="flex h-14 w-14 items-center justify-center rounded-full bg-red-500 text-white shadow hover:bg-red-600" aria-label="Decline">
+                <PhoneOff size={22} />
               </button>
-
-              <button
-                type="button"
-                onClick={toggleSpeaker}
-                aria-label={speaker ? 'Mute speaker' : 'Unmute speaker'}
-                className="flex flex-col items-center gap-1.5"
-              >
-                <span
-                  className={`grid h-12 w-12 place-items-center rounded-full border transition ${
-                    speaker
-                      ? 'border-white/20 bg-white/10 text-white hover:bg-white/20'
-                      : 'border-white bg-white text-[#1D2D24]'
-                  }`}
-                >
-                  {speaker ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
-                </span>
-                <span className="text-[11px] font-semibold text-[#D1E0D6]">
-                  {speaker ? 'Speaker' : 'Speaker Off'}
-                </span>
+              <button onClick={() => void answer()} className="flex h-14 w-14 items-center justify-center rounded-full bg-emerald-500 text-white shadow hover:bg-emerald-600" aria-label="Answer">
+                <PhoneIncoming size={22} />
               </button>
+            </>
+          )}
 
-              <button
-                type="button"
-                onClick={endOrRejectCall}
-                aria-label="End call"
-                className="flex flex-col items-center gap-1.5"
-              >
-                <span className="grid h-14 w-14 place-items-center rounded-full bg-rose-600 text-white shadow-lg transition hover:bg-rose-700">
-                  <PhoneOff className="h-6 w-6" />
-                </span>
-                <span className="text-[11px] font-semibold text-[#D1E0D6]">End Call</span>
+          {status === 'connected' && (
+            <>
+              <button onClick={toggleMute} className={`flex h-12 w-12 items-center justify-center rounded-full ${muted ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'}`} aria-label="Mute">
+                {muted ? <MicOff size={20} /> : <Mic size={20} />}
               </button>
-            </div>
-          </div>
+              <button onClick={hangup} className="flex h-14 w-14 items-center justify-center rounded-full bg-red-500 text-white shadow hover:bg-red-600" aria-label="End call">
+                <PhoneOff size={22} />
+              </button>
+              <button onClick={() => setSpeaker((v) => !v)} className={`flex h-12 w-12 items-center justify-center rounded-full ${speaker ? 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200' : 'bg-amber-100 text-amber-700'}`} aria-label="Speaker">
+                {speaker ? <Volume2 size={20} /> : <VolumeX size={20} />}
+              </button>
+            </>
+          )}
+
+          {status === 'saving' && <div className="text-sm text-slate-500">Saving call log and transcript...</div>}
+        </div>
+
+        {status === 'ringing' && (
+          <p className="mt-5 text-center text-xs text-slate-500">Answer to start two-way audio in the browser.</p>
         )}
       </div>
     </div>

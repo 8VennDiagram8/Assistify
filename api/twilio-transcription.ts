@@ -37,18 +37,18 @@ async function sleep(ms: number) {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function toLines(text: string): Array<{ id: string; speaker: 'Contact' | 'Assistify AI'; text: string; timestamp: string }> {
+function toLines(text: string): Array<{ id: string; speaker: 'Contact' | 'Advisor'; text: string; timestamp: string }> {
   const cleaned = String(text || '').replace(/\r/g, '').trim();
   if (!cleaned) return [];
 
-  const labeled: Array<{ speaker: 'Contact' | 'Assistify AI'; text: string }> = [];
+  const labeled: Array<{ speaker: 'Contact' | 'Advisor'; text: string }> = [];
   for (const raw of cleaned.split('\n')) {
     const line = raw.trim();
     if (!line) continue;
     const m = line.match(/^(Speaker\s*\d+|Contact|Caller|Customer|Agent|Advisor|Assistify\s*AI|Assistify)\s*[:\-]\s*(.+)$/i);
     if (m) {
       const who = m[1].toLowerCase();
-      const speaker = /(agent|advisor|assistify)/i.test(who) ? 'Assistify AI' : 'Contact';
+      const speaker = /(agent|advisor|assistify)/i.test(who) ? 'Advisor' : 'Contact';
       labeled.push({ speaker, text: m[2].trim() });
     }
   }
@@ -57,7 +57,7 @@ function toLines(text: string): Array<{ id: string; speaker: 'Contact' | 'Assist
     : cleaned.replace(/\s+/g, ' ').match(/[^.!?]+[.!?]?/g)?.map((p) => ({ speaker: 'Contact' as const, text: p.trim() })).filter((p) => p.text)
       || [{ speaker: 'Contact' as const, text: cleaned }];
 
-  const chunks: Array<{ speaker: 'Contact' | 'Assistify AI'; text: string }> = [];
+  const chunks: Array<{ speaker: 'Contact' | 'Advisor'; text: string }> = [];
   for (const item of source) {
     let current = '';
     for (const part of item.text.split(/(?<=[.!?])\s+/)) {

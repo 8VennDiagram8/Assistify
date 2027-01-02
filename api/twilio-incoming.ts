@@ -1,17 +1,30 @@
-import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { buildIncomingTwiml } from './twilio-config.js';
-import { getBaseUrl } from './twilio-utils.js';
-
 export const config = { runtime: 'nodejs' };
 
-export default async function handler(req: VercelRequest, res: VercelResponse) {
-  if (req.method !== 'POST' && req.method !== 'GET') {
-    return res.status(405).json({ error: 'Method not allowed' });
-  }
+function escapeXml(value: string): string {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
 
+export default async function handler(req: any, res: any) {
   try {
-    const baseUrl = getBaseUrl(req);
-    const twiml = buildIncomingTwiml(req, baseUrl);
+    const host = req.headers?.host || 'assistify-topaz.vercel.app';
+    const proto = req.headers?.['x-forwarded-proto'] || 'https';
+    const baseUrl = (process.env.PUBLIC_BASE_URL || `${proto}://${host}`).replace(/\/$/, '');
+    const identity = process.env.TWILIO_CLIENT_IDENTITY || 'assistify-advisor';
+    const callback = `${baseUrl}/api/twilio-transcription`;
+
+    // Route incoming PSTN call to the browser Voice SDK client.
+    const twiml = `<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Dial answerOnBridge="true" record="true" recordingStatusCallback="${escapeXml(callback)}" recordingStatusCallbackEvent="completed">
+    <Client>${escapeXml(identity)}</Client>
+  </Dial>
+</Response>`;
+
     res.status(200);
     res.setHeader('Content-Type', 'text/xml; charset=utf-8');
     return res.send(twiml);
